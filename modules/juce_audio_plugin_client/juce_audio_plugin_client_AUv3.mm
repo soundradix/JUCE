@@ -67,7 +67,17 @@
 
 #define JUCE_AUDIOUNIT_OBJC_NAME(x) JUCE_JOIN_MACRO (x, AUv3)
 
-#include <future>
+#if JucePlugin_Enable_ARA
+ #include <ARA_Library/IPC/ARAIPCAudioUnit_v3.h>
+
+ #if ARA_AUDIOUNITV3_IPC_IS_AVAILABLE
+  #define ARA_AUDIOUNITV3_IPC_PROXY_HOST_ONLY 1
+  #include <ARA_Library/IPC/ARAIPCAudioUnit_v3.mm>
+  #include <ARA_Library/IPC/ARAIPCProxyHost.cpp>
+  #include <ARA_Library/Dispatch/ARAHostDispatch.cpp>
+  #include <ARA_Library/Utilities/ARAFunctionDispatcher.cpp>
+ #endif
+#endif
 
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wfour-char-constants")
 inline constexpr auto pluginIsMidiEffect = JucePlugin_AUMainType == kAudioUnitType_MIDIProcessor;
@@ -90,6 +100,27 @@ inline constexpr auto pluginWantsMidiInput =
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wnullability-completeness")
 
 using namespace juce;
+
+template <typename Callback>
+static void callSyncOnMessageThread (Callback&& callback)
+{
+ #if JucePlugin_Enable_ARA && ARA_AUDIOUNITV3_IPC_IS_AVAILABLE
+    ARA::IPC::ARAIPCAUProxyHostDispatchSyncToMainThread (^void() { callback(); });
+ #else
+// TODO directly using GDC is likely more efficient than the std::promise implementation in MessageManager::callSync()
+//  MessageManager::callSync (callback);
+    if (MessageManager::getInstance()->isThisTheMessageThread())
+    {
+        callback();
+        return;
+    }
+
+    dispatch_sync (dispatch_get_main_queue (), ^void ()
+    {
+        callback();
+    });
+ #endif
+}
 
 struct AudioProcessorHolder final : public ReferenceCountedObject
 {
@@ -232,7 +263,6 @@ public:
        #endif
 
         processor.setRateAndBufferSizeDetails (kDefaultSampleRate, static_cast<int> (maxFrames));
-        processor.prepareToPlay (kDefaultSampleRate, static_cast<int> (maxFrames));
         processor.addListener (this);
 
         addParameters();
@@ -255,12 +285,20 @@ public:
     //==============================================================================
     AUAudioUnitPreset* getCurrentPreset() const
     {
-        return factoryPresets.getAtIndex (getAudioProcessor().getCurrentProgram());
+        AUAudioUnitPreset* result;
+        callSyncOnMessageThread ([&]
+        {
+            result = factoryPresets.getAtIndex (getAudioProcessor().getCurrentProgram());
+        });
+        return result;
     }
 
     void setCurrentPreset (AUAudioUnitPreset* preset)
     {
-        getAudioProcessor().setCurrentProgram (static_cast<int> ([preset number]));
+        callSyncOnMessageThread ([&]
+        {
+            getAudioProcessor().setCurrentProgram (static_cast<int> ([preset number]));
+        });
     }
 
     NSArray<AUAudioUnitPreset*>* getFactoryPresets() const
@@ -281,11 +319,14 @@ public:
 
         juce::MemoryBlock state;
 
-       #if JUCE_AU_WRAPPERS_SAVE_PROGRAM_STATES
-        getAudioProcessor().getCurrentProgramStateInformation (state);
-       #else
-        getAudioProcessor().getStateInformation (state);
-       #endif
+        callSyncOnMessageThread ([&]
+        {
+           #if JUCE_AU_WRAPPERS_SAVE_PROGRAM_STATES
+            getAudioProcessor().getCurrentProgramStateInformation (state);
+           #else
+            getAudioProcessor().getStateInformation (state);
+           #endif
+        });
 
         if (state.getSize() > 0)
         {
@@ -316,11 +357,14 @@ public:
 
         ScopedKeyChange scope (au, @"allParameterValues");
 
-       #if JUCE_AU_WRAPPERS_SAVE_PROGRAM_STATES
-        getAudioProcessor().setCurrentProgramStateInformation (rawBytes, numBytes);
-       #else
-        getAudioProcessor().setStateInformation (rawBytes, numBytes);
-       #endif
+        callSyncOnMessageThread ([&]
+        {
+           #if JUCE_AU_WRAPPERS_SAVE_PROGRAM_STATES
+            getAudioProcessor().setCurrentProgramStateInformation (rawBytes, numBytes);
+           #else
+            getAudioProcessor().setStateInformation (rawBytes, numBytes);
+           #endif
+        });
     }
 
     AUParameterTree* getParameterTree() const
@@ -557,8 +601,11 @@ public:
             return 44100.0;
         }();
 
-        processor.setRateAndBufferSizeDetails (sampleRate, static_cast<int> (maxFrames));
-        processor.prepareToPlay (sampleRate, static_cast<int> (maxFrames));
+        callSyncOnMessageThread ([&]
+        {
+            processor.setRateAndBufferSizeDetails (sampleRate, static_cast<int> (maxFrames));
+            processor.prepareToPlay (sampleRate, static_cast<int> (maxFrames));
+        });
 
         midiMessages.ensureSize (2048);
         midiMessages.clear();
@@ -588,7 +635,11 @@ public:
         hostMusicalContextCallback = nullptr;
         hostTransportStateCallback = nullptr;
 
-        getAudioProcessor().releaseResources();
+        callSyncOnMessageThread ([&]
+        {
+            getAudioProcessor().releaseResources();
+        });
+
         audioBuffer.release();
 
         inBusBuffers. clear();
@@ -821,34 +872,10 @@ private:
 
             addMethod (@selector (dealloc), [] (id self, SEL)
             {
-                if (! MessageManager::getInstance()->isThisTheMessageThread())
-                {
-                    WaitableEvent deletionEvent;
-
-                    struct AUDeleter final : public CallbackMessage
-                    {
-                        AUDeleter (id selfToDelete, WaitableEvent& event)
-                            : parentSelf (selfToDelete), parentDeletionEvent (event)
-                        {
-                        }
-
-                        void messageCallback() override
-                        {
-                            delete _this (parentSelf);
-                            parentDeletionEvent.signal();
-                        }
-
-                        id parentSelf;
-                        WaitableEvent& parentDeletionEvent;
-                    };
-
-                    (new AUDeleter (self, deletionEvent))->post();
-                    deletionEvent.wait (-1);
-                }
-                else
+                callSyncOnMessageThread ([&]
                 {
                     delete _this (self);
-                }
+                });
             });
 
             //==============================================================================
@@ -902,14 +929,43 @@ private:
             addMethod (@selector (renderContextObserver),                   [] (id self, SEL)                                                   { return _this (self)->getInternalContextObserver(); });
            #endif
 
+           #if JucePlugin_Enable_ARA && ARA_AUDIOUNITV3_IPC_IS_AVAILABLE
+            if (@available (macOS 13.0, iOS 16.0, *))
+            {
+                addProtocol (@protocol (ARAAudioUnit));
+                addMethod (@selector (araFactory),                          [] (id self, SEL)                                                   { return createARAFactory(); });
+                addMethod (@selector (bindToDocumentController:withRoles:knownRoles:),
+                                                                            [] (id self, SEL, ARA::ARADocumentControllerRef docRef, ARA::ARAPlugInInstanceRoleFlags assignedRoles, ARA::ARAPlugInInstanceRoleFlags knownRoles) {
+                    auto& processor = _this (self)->getAudioProcessor();
+                    auto araAudioProcessorExtension = dynamic_cast<AudioProcessorARAExtension*> (&processor);
+                    return araAudioProcessorExtension->bindToARA (docRef, knownRoles, assignedRoles); });
+                addMethod (@selector (araRemoteInstanceRef),                [] (id self, SEL)                                                   { return (NSUInteger)self; });
+
+                addMethod (@selector (messageChannelFor:),                  [] (id self, SEL, NSString* _Nonnull channelName)                   {
+                    id<AUMessageChannel> result = nil;
+
+                    if (@available(macOS 13.0, iOS 16.0, *))
+                    {
+                        static dispatch_once_t onceToken;
+                        dispatch_once(&onceToken, ^{ ARA::IPC::ARAIPCProxyHostAddFactory (createARAFactory()); });
+
+                        result = ARA::IPC::ARAIPCAUProxyHostMessageChannelFor (channelName);
+                    }
+
+                    // TODO the return value should be declared _Nullable in the OS - must be fixed there!
+                    return (id<AUMessageChannel> _Nonnull) result;
+                });
+            }
+           #endif
+
             //==============================================================================
             if (@available (macOS 10.13, *))
             {
                 addMethod (@selector (supportedViewConfigurations:), [] (id self, SEL, NSArray<AUAudioUnitViewConfiguration*>* configs)
                 {
                     auto supportedViewIndices = [[NSMutableIndexSet alloc] init];
-                    auto n = [configs count];
 
+                   #if !JucePlugin_Enable_ARA
                     const auto getEditor = [&]
                     {
                         if (auto* editor = _this (self)->getAudioProcessor().getActiveEditor())
@@ -918,7 +974,7 @@ private:
                         return _this (self)->getAudioProcessor().createEditorAndMakeActive();
                     };
 
-                    MessageManager::callSync ([&]
+                    callSyncOnMessageThread ([&]
                     {
                         if (auto* editor = getEditor())
                         {
@@ -927,6 +983,7 @@ private:
                             jassert (   editor->supportsHostMIDIControllerPresence (true)
                                      || editor->supportsHostMIDIControllerPresence (false));
 
+                            const auto n = [configs count];
                             for (auto i = 0u; i < n; ++i)
                             {
                                 if (auto viewConfiguration = [configs objectAtIndex: i])
@@ -951,6 +1008,7 @@ private:
                             }
                         }
                     });
+                   #endif
 
                     return [supportedViewIndices autorelease];
                 });
@@ -1903,6 +1961,21 @@ public:
     }
 
     //==============================================================================
+    void attachEditor (JUCE_IOS_MAC_VIEW* view, AudioProcessorEditor* editor)
+    {
+        editor->setVisible (false);
+
+        detail::PluginUtilities::addToDesktop (*editor, view);
+
+       #if JUCE_IOS
+        if (JUCE_IOS_MAC_VIEW* peerView = [[[myself view] subviews] objectAtIndex: 0])
+            [peerView setContentMode: UIViewContentModeTop];
+
+        if (auto* peer = dynamic_cast<UIViewPeerControllerReceiver*> (editor->getPeer()))
+            peer->setViewController (myself);
+       #endif
+    }
+
     void loadView()
     {
         JUCE_ASSERT_MESSAGE_THREAD
@@ -1916,29 +1989,33 @@ public:
 
             if (processor.hasEditor())
             {
-                if (auto* editor = processor.createEditorAndMakeActive())
+               #if JucePlugin_Enable_ARA
+                if (initialPreferredSize.getWidth() == 1)
                 {
-                    preferredSize = editor->getBounds();
-
-                    JUCE_IOS_MAC_VIEW* view = [[[JUCE_IOS_MAC_VIEW alloc] initWithFrame: convertToCGRect (editor->getBounds())] autorelease];
-                    [myself setView: view];
-
-                   #if JUCE_IOS
-                    editor->setVisible (false);
-                   #else
-                    editor->setVisible (true);
-                   #endif
-
-                    detail::PluginUtilities::addToDesktop (*editor, view);
-
-                   #if JUCE_IOS
-                    if (JUCE_IOS_MAC_VIEW* peerView = [[[myself view] subviews] objectAtIndex: 0])
-                        [peerView setContentMode: UIViewContentModeTop];
-
-                    if (auto* peer = dynamic_cast<UIViewPeerControllerReceiver*> (editor->getPeer()))
-                        peer->setViewController (myself);
-                   #endif
+                    if (auto tempProcessor = createPluginFilterOfType (AudioProcessor::wrapperType_AudioUnitv3))
+                    {
+                        if (auto editor = tempProcessor->createEditorAndMakeActive())
+                        {
+                            initialPreferredSize = editor->getBounds();
+                            tempProcessor->editorBeingDeleted (editor);
+                            delete editor;
+                        }
+                    }
                 }
+                preferredSize = initialPreferredSize;
+               #else
+                AudioProcessorEditor* editor { nullptr };
+                if (editor = processor.createEditorAndMakeActive())
+                    preferredSize = editor->getBounds();
+               #endif
+
+                JUCE_IOS_MAC_VIEW* view = [[[JUCE_IOS_MAC_VIEW alloc] initWithFrame: convertToCGRect (preferredSize)] autorelease];
+                [myself setView: view];
+
+               #if !JucePlugin_Enable_ARA
+                if (editor)
+                    attachEditor (view, editor);
+               #endif
             }
         }
     }
@@ -1949,7 +2026,7 @@ public:
 
         if (auto holder = processorHolder.get())
         {
-            if ([myself view] != nullptr)
+            if ((myself.view != nullptr) && [myself.view.subviews count])
             {
                 if (AudioProcessorEditor* editor = getAudioProcessor().getActiveEditor())
                 {
@@ -1978,18 +2055,21 @@ public:
                 processor->memoryWarningReceived();
     }
 
-    void viewDidAppear (bool)
+    void setViewVisible (bool shouldBeVisible)
     {
         if (processorHolder.get() != nullptr)
+        {
+           #if JucePlugin_Enable_ARA
+            JUCE_IOS_MAC_VIEW* view = [myself view];
+            if ([view.subviews count] == 0)
+            {
+                if (auto editor = getAudioProcessor().createEditorAndMakeActive())
+                    attachEditor (view, editor);
+            }
+           #endif
             if (AudioProcessorEditor* editor = getAudioProcessor().getActiveEditor())
-                editor->setVisible (true);
-    }
-
-    void viewDidDisappear (bool)
-    {
-        if (processorHolder.get() != nullptr)
-            if (AudioProcessorEditor* editor = getAudioProcessor().getActiveEditor())
-                editor->setVisible (false);
+                editor->setVisible (shouldBeVisible);
+        }
     }
 
     CGSize getPreferredContentSize() const
@@ -2006,7 +2086,7 @@ public:
             if (auto initialisedHolder = processorHolder.get())
                 return initialisedHolder;
 
-            MessageManager::callSync ([this] { [myself view]; });
+            callSyncOnMessageThread ([this] { [myself view]; });
             return processorHolder.get();
         });
 
@@ -2045,11 +2125,17 @@ private:
     //==============================================================================
     AUViewController<AUAudioUnitFactory>* myself;
     LockedProcessorHolder processorHolder;
+#if JucePlugin_Enable_ARA
+    static Rectangle<int> initialPreferredSize;
+#endif
     Rectangle<int> preferredSize { 1, 1 };
 
     //==============================================================================
     AudioProcessor& getAudioProcessor() const noexcept       { return **processorHolder.get(); }
 };
+#if JucePlugin_Enable_ARA
+Rectangle<int> JuceAUViewController::initialPreferredSize = { 1, 1 };
+#endif
 
 //==============================================================================
 // necessary glue code
@@ -2072,8 +2158,16 @@ private:
 
 - (void) didReceiveMemoryWarning { cpp->didReceiveMemoryWarning(); }
 #if JUCE_IOS
-- (void) viewDidAppear: (BOOL) animated { cpp->viewDidAppear (animated); [super viewDidAppear:animated]; }
-- (void) viewDidDisappear: (BOOL) animated { cpp->viewDidDisappear (animated); [super viewDidDisappear:animated]; }
+ #if defined (__IPHONE_17_0)
+- (void) viewIsAppearing: (BOOL) animated { cpp->setViewVisible (true); [super viewIsAppearing:animated]; }
+ #else
+- (void) viewDidAppear: (BOOL) animated { cpp->setViewVisible (true); [super viewDidAppear:animated]; }
+ #endif
+- (void) viewDidDisappear: (BOOL) animated { cpp->setViewVisible (false); [super viewDidDisappear:animated]; }
+#else
+ // TODO it seems macOS does not resize between will- and didAppear, so willAppear should be closer to iOS 17 viewIsAppearing:
+ - (void) viewWillAppear { cpp->setViewVisible (true); [super viewDidAppear]; }
+ - (void) viewDidDisappear { cpp->setViewVisible (false); [super viewDidDisappear]; }
 #endif
 @end
 

@@ -381,7 +381,6 @@ namespace juce::build_tools
 
         addPlistDictionaryKey (*componentDict, "name", pluginManufacturer + ": " + pluginName);
         addPlistDictionaryKey (*componentDict, "description", pluginDescription);
-        addPlistDictionaryKey (*componentDict, "factoryFunction", pluginAUExportPrefix + "FactoryAUv3");
         addPlistDictionaryKey (*componentDict, "manufacturer", pluginManufacturerCode.substring (0, 4));
         addPlistDictionaryKey (*componentDict, "type", auMainType.removeCharacters ("'"));
         addPlistDictionaryKey (*componentDict, "subtype", pluginCode.substring (0, 4));
@@ -390,6 +389,8 @@ namespace juce::build_tools
 
         componentDict->createNewChildElement ("key")->addTextElement ("tags");
         auto* tagsArray = componentDict->createNewChildElement ("array");
+        if (isPluginARAEffect)
+            tagsArray->createNewChildElement ("string")->addTextElement ("ARA");
 
         tagsArray->createNewChildElement ("string")
                  ->addTextElement (isPluginSynth ? "Synth" : "Effects");
