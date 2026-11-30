@@ -1585,6 +1585,9 @@ function(_juce_configure_plugin_targets target)
     _juce_to_char_literal(${project_manufacturer_code} project_manufacturer_code "plugin manufacturer")
     _juce_to_char_literal(${project_plugin_code} project_plugin_code "plugin")
 
+    get_target_property(aax_product_id ${target} JUCE_AAX_PRODUCT_ID)
+    _juce_to_char_literal(${aax_product_id} aax_product_id "AAX product ID")
+
     _juce_get_vst3_category_string(${target} vst3_category_string)
 
     target_compile_definitions(${target} PUBLIC
@@ -1616,7 +1619,8 @@ function(_juce_configure_plugin_targets target)
         JucePlugin_CFBundleIdentifier=$<TARGET_PROPERTY:${target},JUCE_BUNDLE_ID>
         JucePlugin_AAXIdentifier=$<TARGET_PROPERTY:${target},JUCE_AAX_IDENTIFIER>
         JucePlugin_AAXManufacturerCode=JucePlugin_ManufacturerCode
-        JucePlugin_AAXProductId=JucePlugin_PluginCode
+        JucePlugin_AAXProductId=0x${aax_product_id}
+        JucePlugin_AAXName="$<TARGET_PROPERTY:${target},JUCE_AAX_PLUGIN_NAME>"
         JucePlugin_AAXCategory=$<TARGET_PROPERTY:${target},JUCE_AAX_CATEGORY>
         JucePlugin_AAXDisableBypass=$<BOOL:$<TARGET_PROPERTY:${target},JUCE_DISABLE_AAX_BYPASS>>
         JucePlugin_AAXDisableMultiMono=$<BOOL:$<TARGET_PROPERTY:${target},JUCE_DISABLE_AAX_MULTI_MONO>>
@@ -1819,6 +1823,12 @@ function(_juce_set_fallback_properties target)
 
     get_target_property(bundle_id ${target} JUCE_BUNDLE_ID)
     _juce_set_property_if_not_set(${target} AAX_IDENTIFIER ${bundle_id})
+
+    get_target_property(plugin_name ${target} JUCE_PLUGIN_NAME)
+    _juce_set_property_if_not_set(${target} AAX_PLUGIN_NAME "${plugin_name}")
+
+    get_target_property(plugin_code ${target} JUCE_PLUGIN_CODE)
+    _juce_set_property_if_not_set(${target} AAX_PRODUCT_ID ${plugin_code})
 
     _juce_set_property_if_not_set(${target} VST_NUM_MIDI_INS 16)
     _juce_set_property_if_not_set(${target} VST_NUM_MIDI_OUTS 16)
@@ -2075,6 +2085,8 @@ function(_juce_initialise_target target)
         DISABLE_AAX_BYPASS
         DISABLE_AAX_MULTI_MONO
         AAX_IDENTIFIER
+        AAX_PLUGIN_NAME
+        AAX_PRODUCT_ID
         VST_NUM_MIDI_INS
         VST_NUM_MIDI_OUTS
         VST2_CATEGORY

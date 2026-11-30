@@ -559,6 +559,14 @@ attributes directly to these creation functions, rather than adding them later.
 `AAX_IDENTIFIER`
 - The bundle ID for the AAX plugin target. Defaults to the `BUNDLE_ID`.
 
+`AAX_PLUGIN_NAME`
+- The name the AAX host shows for the plugin. Defaults to the `PLUGIN_NAME`.
+
+`AAX_PRODUCT_ID`
+- A four-character AAX product ID. Pro Tools identifies an AAX plugin by its manufacturer code,
+  this product ID and a plugin ID per bus layout, so an AAX product ID of its own lets the AAX be
+  installed beside another plugin sharing the `PLUGIN_CODE`. Defaults to the `PLUGIN_CODE`.
+
 `LV2URI`
 - This is a string that acts as a unique identifier for an LV2 plugin. If you make any incompatible
   changes to your plugin (remove parameters, reorder parameters, change preset format etc.) you MUST
