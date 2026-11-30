@@ -567,6 +567,13 @@ attributes directly to these creation functions, rather than adding them later.
   this product ID and a plugin ID per bus layout, so an AAX product ID of its own lets the AAX be
   installed beside another plugin sharing the `PLUGIN_CODE`. Defaults to the `PLUGIN_CODE`.
 
+`AAX_PRODUCT_NAME`
+- The file name of the AAX bundle and its binary, so that the AAX can be installed beside another
+  plugin's AAX bundle of the same `PRODUCT_NAME`. Defaults to the `PRODUCT_NAME`.
+
+`AAX_BUNDLE_ID`
+- The macOS bundle identifier of the AAX bundle. Defaults to the `BUNDLE_ID`.
+
 `LV2URI`
 - This is a string that acts as a unique identifier for an LV2 plugin. If you make any incompatible
   changes to your plugin (remove parameters, reorder parameters, change preset format etc.) you MUST
