@@ -82,6 +82,10 @@ static_assert (AAX_SDK_CURRENT_REVISION >= AAX_SDK_2p6p1_REVISION, "JUCE require
 #include <AAX_CLinearTaperDelegate.h>
 #include <AAX_CNumberDisplayDelegate.h>
 #include <AAX_CEffectGUI.h>
+#if JucePlugin_AAXDSPExtension
+ #include <AAX_CEffectDirectData.h>
+ #include <AAX_IPrivateDataAccess.h>
+#endif
 #include <AAX_IViewContainer.h>
 #include <AAX_ITransport.h>
 #include <AAX_IMIDINode.h>
@@ -1418,6 +1422,23 @@ namespace AAXClasses
 
             return result;
         }
+
+        // From the Direct Data timer (JuceAAX_DirectData).
+        void dspTimerWakeup (AAX_IPrivateDataAccess& privateData)
+        {
+            if (dspExtension == nullptr)
+                return;
+
+            struct Processing final : public AAXDSPExtension::ProcessBlock
+            {
+                explicit Processing (JuceAAX_Processor& p) : owner (p) {}
+                bool process (AudioBuffer<float>& buffer) override { return owner.processForDSP (buffer); }
+                JuceAAX_Processor& owner;
+            };
+
+            Processing processing { *this };
+            dspExtension->timerWakeup (privateData, processing);
+        }
        #endif
 
         void setAudioProcessorParameter (AAX_CParamID paramID, double value)
@@ -2730,6 +2751,29 @@ namespace AAXClasses
         const bool supportsMidiOut = supportsMidiOutput (*pluginInstance);
 
        #if JucePlugin_AAXDSPExtension
+        // processBlock for AAXDSPExtension::ProcessBlock, on the Direct Data timer's thread. Pro Tools
+        // prepares the plug-in (EffectInit, ResetFieldData) wherever its algorithm runs, so the
+        // processor is prepared for maxBufferSize here too.
+        bool processForDSP (AudioBuffer<float>& buffer)
+        {
+            // Also keeps the native process() off midiBuffer.
+            const ScopedLock sl (pluginInstance->getCallbackLock());
+
+            if (! isPrepared || pluginInstance->isSuspended())
+                return false;
+
+            const auto bypassed = ownedBypassParameter != nullptr && ownedBypassParameter->getValue() >= 0.5f;
+
+            for (int start = 0; start < buffer.getNumSamples(); start += maxBufferSize)
+            {
+                const auto length = jmin (maxBufferSize, buffer.getNumSamples() - start);
+                AudioBuffer<float> slice (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start, length);
+                process (slice.getArrayOfWritePointers(), slice.getNumChannels(), length, bypassed, nullptr, nullptr);
+            }
+
+            return true;
+        }
+
         // Non-null when the plug-in adds a DSP algorithm (see AAXDSPExtension).
         AAXDSPExtension* const dspExtension = pluginInstance->getAAXClientExtensions().getAAXDSPExtension();
        #endif
@@ -2811,6 +2855,29 @@ namespace AAXClasses
 
         JUCE_DECLARE_NON_COPYABLE (JuceAAX_Processor)
     };
+
+   #if JucePlugin_AAXDSPExtension
+    //==============================================================================
+    // Forwards the Direct Data timer to the instance's data model, for AAXDSPExtension.
+    class JuceAAX_DirectData final : public AAX_CEffectDirectData
+    {
+    public:
+        static AAX_CEffectDirectData* AAX_CALLBACK Create() { return new JuceAAX_DirectData(); }
+
+        AAX_Result TimerWakeup_PrivateDataAccess (AAX_IPrivateDataAccess* privateData) override
+        {
+            auto* processor = dynamic_cast<JuceAAX_Processor*> (EffectParameters());
+
+            // The host gave this Direct Data object another plug-in's data model?
+            jassert (processor != nullptr);
+
+            if (processor != nullptr && privateData != nullptr)
+                processor->dspTimerWakeup (*privateData);
+
+            return AAX_SUCCESS;
+        }
+    };
+   #endif
 
     //==============================================================================
     void JuceAAX_GUI::CreateViewContents()
@@ -3216,6 +3283,11 @@ namespace AAXClasses
         // Native AAX...
         check (descriptor.AddProcPtr ((void*) JuceAAX_GUI::Create,        kAAX_ProcPtrID_Create_EffectGUI));
         check (descriptor.AddProcPtr ((void*) JuceAAX_Processor::Create,  kAAX_ProcPtrID_Create_EffectParameters));
+
+       #if JucePlugin_AAXDSPExtension
+        if (extensions.getAAXDSPExtension() != nullptr)
+            check (descriptor.AddProcPtr ((void*) JuceAAX_DirectData::Create, kAAX_ProcPtrID_Create_EffectDirectData));
+       #endif
 
         Array<int32> pluginIds;
 

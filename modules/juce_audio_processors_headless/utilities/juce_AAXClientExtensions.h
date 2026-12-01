@@ -35,6 +35,7 @@
 class AAX_IComponentDescriptor;
 class AAX_IController;
 class AAX_IPropertyMap;
+class AAX_IPrivateDataAccess;
 
 namespace juce
 {
@@ -52,6 +53,12 @@ namespace juce
       one gets the plug-in's.
     - The data model forwards ResetFieldData() for the plug-in's fields here, and calls
       postPackets() from GenerateCoefficients() and from its periodic TimerWakeup().
+    - JUCE registers a Direct Data object whose timer (about every 30 ms) calls timerWakeup(), with
+      access to the algorithm's private data, natively and on DSP alike.
+
+    An algorithm on DSP runs apart from the data model, on another chip, so the AudioProcessor's
+    processBlock() never runs in its callback. timerWakeup() can run it instead, through its
+    ProcessBlock argument, on audio the DSP algorithm hands over in its private data.
 
     @see AAXClientExtensions::getAAXDSPExtension
 
@@ -77,6 +84,19 @@ struct JUCE_API AAXDSPExtension
         meterTapBuffers,  // float* const*
         sideChainBuffers, // int32*
         firstPluginField
+    };
+
+    /** Runs the AudioProcessor's processBlock() on a buffer, as JUCE's native algorithm would: under
+        its callback lock, in slices no longer than it was prepared for, and bypassed while the host
+        bypasses the plug-in. The buffer carries no MIDI.
+    */
+    struct JUCE_API ProcessBlock
+    {
+        virtual ~ProcessBlock() = default;
+
+        /** Returns false, leaving the buffer as it was, when the processor isn't prepared or is
+            suspended. */
+        virtual bool process (AudioBuffer<float>& buffer) = 0;
     };
 
     virtual ~AAXDSPExtension() = default;
@@ -106,6 +126,13 @@ struct JUCE_API AAXDSPExtension
               (PT-206161), so give any port posted when postAll is false another field index.
     */
     virtual void postPackets (AAX_IController&, bool postAll) = 0;
+
+    /** Called from the Direct Data timer, about every 30 ms, on a host thread of its own.
+
+        privateData reads and writes the algorithm's private data, wherever the algorithm runs, and
+        is valid during this call only.
+    */
+    virtual void timerWakeup (AAX_IPrivateDataAccess& privateData, ProcessBlock& processBlock) = 0;
 };
 
 //==============================================================================
