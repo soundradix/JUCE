@@ -32,9 +32,117 @@
   ==============================================================================
 */
 
+class AAX_IComponentDescriptor;
+class AAX_IPropertyMap;
+class AAX_IPrivateDataAccess;
+
 namespace juce
 {
 
+/**
+    Adds an Avid HDX DSP (TI) algorithm beside JUCE's native AAX one, so Pro Tools can run the
+    plug-in on DSP as well as natively.
+
+    JUCE's AAX wrapper uses one only when the plug-in sets JucePlugin_AAXDSPExtension=1, and
+    otherwise compiles without any of this. When it's set and
+    AAXClientExtensions::getAAXDSPExtension() returns an extension:
+    - For each main bus layout, JUCE describes its own algorithm, then calls describeComponent(),
+      which adds the plug-in's context fields after JUCE's and a TI ProcessProc. All ProcessProcs of
+      a component share its context, so the DSP algorithm gets JUCE's fields too, and JUCE's native
+      one gets the plug-in's.
+    - The data model forwards ResetFieldData() for the plug-in's fields here, and calls
+      postPackets() from GenerateCoefficients() and from its periodic TimerWakeup().
+    - JUCE registers a Direct Data object whose timer (about every 30 ms) calls timerWakeup(), with
+      access to the algorithm's private data, natively and on DSP alike.
+
+    An algorithm on DSP runs apart from the data model, on another chip, so the AudioProcessor's
+    processBlock() never runs in its callback. timerWakeup() can run it instead, through its
+    ProcessBlock argument, on audio the DSP algorithm hands over in its private data.
+
+    @see AAXClientExtensions::getAAXDSPExtension
+
+    @tags{Audio}
+*/
+struct JUCE_API AAXDSPExtension
+{
+    /** The fields of JUCE's algorithm context, by field index: a DSP algorithm's context structure
+        starts with them, as pointers, in this order. Fields JUCE doesn't use in a configuration (the
+        MIDI nodes of a plug-in without MIDI, say) hold placeholders. The plug-in's own fields
+        follow, from firstPluginField.
+    */
+    enum JUCEField : int32
+    {
+        audioInputs,    // float**
+        audioOutputs,   // float**
+        bufferLength,   // int32*
+        bypass,         // int32*, a data-in port: non-zero while the host bypasses the plug-in
+        midiNodeIn,     // AAX_IMIDINode*
+        midiNodeOut,    // AAX_IMIDINode*
+        pluginInstance, // private data, host-side only
+        preparedFlag,   // private data, host-side only
+        meterTaps,      // float* const*
+        sideChain,      // int32*
+        firstPluginField
+    };
+
+    /** Posts a packet to one of the algorithm's data-in ports (AAX_IController::PostPacket()). */
+    struct JUCE_API PacketPoster
+    {
+        virtual ~PacketPoster() = default;
+
+        /** Returns false when the host didn't take the packet. */
+        virtual bool postPacket (int32 fieldIndex, const void* payload, uint32 payloadSize) = 0;
+    };
+
+    /** Runs the AudioProcessor's processBlock() on a buffer, as JUCE's native algorithm would: under
+        its callback lock, in slices no longer than it was prepared for, and bypassed while the host
+        bypasses the plug-in. The buffer carries no MIDI.
+    */
+    struct JUCE_API ProcessBlock
+    {
+        virtual ~ProcessBlock() = default;
+
+        /** Returns false, leaving the buffer as it was, when the processor isn't prepared or is
+            suspended. */
+        virtual bool process (AudioBuffer<float>& buffer) = 0;
+    };
+
+    virtual ~AAXDSPExtension() = default;
+
+    /** Adds the plug-in's context fields, from firstPluginField on, and its TI ProcessProc, to the
+        component JUCE describes for one main bus layout.
+
+        properties holds JUCE's properties of the component, its native plug-in id among them: add
+        the TI ones (AAX_eProperty_PlugInID_TI, cycle counts) and pass it to AddProcessProc_TI().
+    */
+    virtual void describeComponent (AAX_IComponentDescriptor& component,
+                                    AAX_IPropertyMap& properties,
+                                    const AudioChannelSet& mainInputLayout,
+                                    const AudioChannelSet& mainOutputLayout) const = 0;
+
+    /** Initialises one of the plug-in's private-data fields, as AAX_IEffectParameters::ResetFieldData(). */
+    virtual void resetFieldData (int32 fieldIndex, void* data, uint32 dataSize) const = 0;
+
+    /** Posts the algorithm's packets. Called on the host's non-real-time threads.
+
+        postAll is true from GenerateCoefficients(), where every port's packet should be posted, and
+        false from the periodic TimerWakeup() (about every 30 ms), where posting what changed is
+        enough.
+
+        @note HDX drops packets posted outside GenerateCoefficients() to ports 16 and 24
+              (PT-206161), so give any port posted when postAll is false another field index.
+    */
+    virtual void postPackets (PacketPoster& poster, bool postAll) = 0;
+
+    /** Called from the Direct Data timer, about every 30 ms, on a host thread of its own.
+
+        privateData reads and writes the algorithm's private data, wherever the algorithm runs, and
+        is valid during this call only.
+    */
+    virtual void timerWakeup (AAX_IPrivateDataAccess& privateData, ProcessBlock& processBlock) = 0;
+};
+
+//==============================================================================
 /**
     An interface to allow an AudioProcessor to implement extended AAX-specific functionality.
 
@@ -87,6 +195,14 @@ struct JUCE_API AAXClientExtensions
         @see getPageFileName
     */
     virtual File getPageFileSearchPath() const { return {}; }
+
+    /** Returns an extension that adds an HDX DSP algorithm beside JUCE's native one, or nullptr
+        (the default). It's queried on the temporary instance JUCE describes the plug-in with, and
+        on each instance's data model, and only when the plug-in sets JucePlugin_AAXDSPExtension=1.
+
+        @see AAXDSPExtension
+    */
+    virtual AAXDSPExtension* getAAXDSPExtension() const { return nullptr; }
 };
 
 } // namespace juce
