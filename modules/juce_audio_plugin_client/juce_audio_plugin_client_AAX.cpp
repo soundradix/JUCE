@@ -529,6 +529,19 @@ namespace AAXClasses
         };
     };
 
+    // A DSP algorithm's context mirrors these, by AAXDSPExtension::JUCEField.
+    static_assert (JUCEAlgorithmIDs::inputChannels    == AAXDSPExtension::inputChannels);
+    static_assert (JUCEAlgorithmIDs::outputChannels   == AAXDSPExtension::outputChannels);
+    static_assert (JUCEAlgorithmIDs::bufferSize       == AAXDSPExtension::bufferSize);
+    static_assert (JUCEAlgorithmIDs::bypass           == AAXDSPExtension::bypass);
+    static_assert (JUCEAlgorithmIDs::midiNodeIn       == AAXDSPExtension::midiNodeIn);
+    static_assert (JUCEAlgorithmIDs::midiNodeOut      == AAXDSPExtension::midiNodeOut);
+    static_assert (JUCEAlgorithmIDs::pluginInstance   == AAXDSPExtension::pluginInstance);
+    static_assert (JUCEAlgorithmIDs::preparedFlag     == AAXDSPExtension::preparedFlag);
+    static_assert (JUCEAlgorithmIDs::meterTapBuffers  == AAXDSPExtension::meterTapBuffers);
+    static_assert (JUCEAlgorithmIDs::sideChainBuffers == AAXDSPExtension::sideChainBuffers);
+    static_assert (sizeof (JUCEAlgorithmContext) == AAXDSPExtension::firstPluginField * sizeof (void*));
+
     //==============================================================================
     class JuceAAX_Processor;
 
@@ -1327,6 +1340,16 @@ namespace AAXClasses
 
         AAX_Result ResetFieldData (AAX_CFieldIndex fieldIndex, void* data, uint32_t dataSize) const override
         {
+           #if JucePlugin_AAXDSPExtension
+            if (fieldIndex >= AAXDSPExtension::firstPluginField)
+            {
+                if (dspExtension != nullptr)
+                    dspExtension->resetFieldData (fieldIndex, data, dataSize);
+
+                return AAX_SUCCESS;
+            }
+           #endif
+
             switch (fieldIndex)
             {
                 case JUCEAlgorithmIDs::pluginInstance:
@@ -1373,6 +1396,29 @@ namespace AAXClasses
 
             return AAX_SUCCESS;
         }
+
+       #if JucePlugin_AAXDSPExtension
+        AAX_Result GenerateCoefficients() override
+        {
+            const auto result = AAX_CEffectParameters::GenerateCoefficients();
+
+            // Uninitialize() deletes the controller.
+            if (auto* controller = Controller(); dspExtension != nullptr && controller != nullptr)
+                dspExtension->postPackets (*controller, true);
+
+            return result;
+        }
+
+        AAX_Result TimerWakeup() override
+        {
+            const auto result = AAX_CEffectParameters::TimerWakeup();
+
+            if (auto* controller = Controller(); dspExtension != nullptr && controller != nullptr)
+                dspExtension->postPackets (*controller, false);
+
+            return result;
+        }
+       #endif
 
         void setAudioProcessorParameter (AAX_CParamID paramID, double value)
         {
@@ -2683,6 +2729,11 @@ namespace AAXClasses
         const bool supportsMidiIn  = supportsMidiInput  (*pluginInstance);
         const bool supportsMidiOut = supportsMidiOutput (*pluginInstance);
 
+       #if JucePlugin_AAXDSPExtension
+        // Non-null when the plug-in adds a DSP algorithm (see AAXDSPExtension).
+        AAXDSPExtension* const dspExtension = pluginInstance->getAAXClientExtensions().getAAXDSPExtension();
+       #endif
+
         /*  Pro Tools 2021 sends TransportStateChanged on the main thread, but we read
             the recording state on the audio thread.
             I'm not sure whether Pro Tools ensures that these calls are mutually
@@ -3080,6 +3131,14 @@ namespace AAXClasses
         }
 
         check (desc.AddProcessProc_Native (algorithmProcessCallback, properties));
+
+       #if JucePlugin_AAXDSPExtension
+        if (const auto* dspExtension = extensions.getAAXDSPExtension())
+            dspExtension->describeComponent (desc,
+                                             *properties,
+                                             fullLayout.getMainInputChannelSet(),
+                                             fullLayout.getMainOutputChannelSet());
+       #endif
     }
 
     static void getPlugInDescription (AAX_IEffectDescriptor& descriptor, [[maybe_unused]] const AAX_IFeatureInfo* featureInfo, bool canARA, bool isEnhancedAudioSuite = false)
