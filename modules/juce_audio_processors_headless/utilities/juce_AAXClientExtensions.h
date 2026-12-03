@@ -130,9 +130,16 @@ struct JUCE_API AAXDSPExtension
     /** Called from the Direct Data timer, about every 30 ms, on a host thread of its own.
 
         privateData reads and writes the algorithm's private data, wherever the algorithm runs, and
-        is valid during this call only.
+        is valid during this call only. processBlock stays valid, and may be called from any thread,
+        until releaseProcessBlock().
     */
     virtual void timerWakeup (AAX_IPrivateDataAccess& privateData, ProcessBlock& processBlock) = 0;
+
+    /** Called first as the host uninitialises the plug-in instance, and again as its AAX wrapper is
+        destroyed: stop every use of the ProcessBlock timerWakeup() was given before returning, and
+        don't use it again after.
+    */
+    virtual void releaseProcessBlock() {}
 };
 
 //==============================================================================

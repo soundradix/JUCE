@@ -1147,6 +1147,13 @@ namespace AAXClasses
 
         ~JuceAAX_Processor() override
         {
+           #if JucePlugin_AAXDSPExtension
+            // In case Uninitialize didn't: before any member goes, as the extension may be processing
+            // through dspProcessing.
+            if (dspExtension != nullptr)
+                dspExtension->releaseProcessBlock();
+           #endif
+
             activeProcessors.removeAllInstancesOf (this);
         }
 
@@ -1189,6 +1196,12 @@ namespace AAXClasses
 
         AAX_Result Uninitialize() override
         {
+           #if JucePlugin_AAXDSPExtension
+            // Before the processor's resources and the host's transport go.
+            if (dspExtension != nullptr)
+                dspExtension->releaseProcessBlock();
+           #endif
+
             cancelPendingUpdate();
             juceParameters.clear();
 
@@ -1426,18 +1439,8 @@ namespace AAXClasses
         // From the Direct Data timer (JuceAAX_DirectData).
         void dspTimerWakeup (AAX_IPrivateDataAccess& privateData)
         {
-            if (dspExtension == nullptr)
-                return;
-
-            struct Processing final : public AAXDSPExtension::ProcessBlock
-            {
-                explicit Processing (JuceAAX_Processor& p) : owner (p) {}
-                bool process (AudioBuffer<float>& buffer) override { return owner.processForDSP (buffer); }
-                JuceAAX_Processor& owner;
-            };
-
-            Processing processing { *this };
-            dspExtension->timerWakeup (privateData, processing);
+            if (dspExtension != nullptr)
+                dspExtension->timerWakeup (privateData, dspProcessing);
         }
        #endif
 
@@ -2751,9 +2754,9 @@ namespace AAXClasses
         const bool supportsMidiOut = supportsMidiOutput (*pluginInstance);
 
        #if JucePlugin_AAXDSPExtension
-        // processBlock for AAXDSPExtension::ProcessBlock, on the Direct Data timer's thread. Pro Tools
-        // prepares the plug-in (EffectInit, ResetFieldData) wherever its algorithm runs, so the
-        // processor is prepared for maxBufferSize here too.
+        // processBlock for AAXDSPExtension::ProcessBlock, on whichever thread the extension calls it.
+        // Pro Tools prepares the plug-in (EffectInit, ResetFieldData) wherever its algorithm runs, so
+        // the processor is prepared for maxBufferSize here too.
         bool processForDSP (AudioBuffer<float>& buffer)
         {
             // Also keeps the native process() off midiBuffer.
@@ -2776,6 +2779,15 @@ namespace AAXClasses
 
         // Non-null when the plug-in adds a DSP algorithm (see AAXDSPExtension).
         AAXDSPExtension* const dspExtension = pluginInstance->getAAXClientExtensions().getAAXDSPExtension();
+
+        struct DSPProcessing final : public AAXDSPExtension::ProcessBlock
+        {
+            explicit DSPProcessing (JuceAAX_Processor& p) : owner (p) {}
+            bool process (AudioBuffer<float>& buffer) override { return owner.processForDSP (buffer); }
+            JuceAAX_Processor& owner;
+        };
+
+        DSPProcessing dspProcessing { *this };
        #endif
 
         /*  Pro Tools 2021 sends TransportStateChanged on the main thread, but we read
