@@ -82,6 +82,10 @@ static_assert (AAX_SDK_CURRENT_REVISION >= AAX_SDK_2p6p1_REVISION, "JUCE require
 #include <AAX_CLinearTaperDelegate.h>
 #include <AAX_CNumberDisplayDelegate.h>
 #include <AAX_CEffectGUI.h>
+#if JucePlugin_AAXDSPExtension
+ #include <AAX_CEffectDirectData.h>
+ #include <AAX_IPrivateDataAccess.h>
+#endif
 #include <AAX_IViewContainer.h>
 #include <AAX_ITransport.h>
 #include <AAX_IMIDINode.h>
@@ -528,6 +532,19 @@ namespace AAXClasses
             sideChainBuffers  = AAX_FIELD_INDEX (JUCEAlgorithmContext, sideChainBuffers)
         };
     };
+
+    // A DSP algorithm's context mirrors these, by AAXDSPExtension::JUCEField.
+    static_assert (JUCEAlgorithmIDs::inputChannels    == AAXDSPExtension::inputChannels);
+    static_assert (JUCEAlgorithmIDs::outputChannels   == AAXDSPExtension::outputChannels);
+    static_assert (JUCEAlgorithmIDs::bufferSize       == AAXDSPExtension::bufferSize);
+    static_assert (JUCEAlgorithmIDs::bypass           == AAXDSPExtension::bypass);
+    static_assert (JUCEAlgorithmIDs::midiNodeIn       == AAXDSPExtension::midiNodeIn);
+    static_assert (JUCEAlgorithmIDs::midiNodeOut      == AAXDSPExtension::midiNodeOut);
+    static_assert (JUCEAlgorithmIDs::pluginInstance   == AAXDSPExtension::pluginInstance);
+    static_assert (JUCEAlgorithmIDs::preparedFlag     == AAXDSPExtension::preparedFlag);
+    static_assert (JUCEAlgorithmIDs::meterTapBuffers  == AAXDSPExtension::meterTapBuffers);
+    static_assert (JUCEAlgorithmIDs::sideChainBuffers == AAXDSPExtension::sideChainBuffers);
+    static_assert (sizeof (JUCEAlgorithmContext) == AAXDSPExtension::firstPluginField * sizeof (void*));
 
     //==============================================================================
     class JuceAAX_Processor;
@@ -1130,6 +1147,13 @@ namespace AAXClasses
 
         ~JuceAAX_Processor() override
         {
+           #if JucePlugin_AAXDSPExtension
+            // In case Uninitialize didn't: before any member goes, as the extension may be processing
+            // through dspProcessing.
+            if (dspExtension != nullptr)
+                dspExtension->releaseProcessBlock();
+           #endif
+
             activeProcessors.removeAllInstancesOf (this);
         }
 
@@ -1172,6 +1196,12 @@ namespace AAXClasses
 
         AAX_Result Uninitialize() override
         {
+           #if JucePlugin_AAXDSPExtension
+            // Before the processor's resources and the host's transport go.
+            if (dspExtension != nullptr)
+                dspExtension->releaseProcessBlock();
+           #endif
+
             cancelPendingUpdate();
             juceParameters.clear();
 
@@ -1327,6 +1357,16 @@ namespace AAXClasses
 
         AAX_Result ResetFieldData (AAX_CFieldIndex fieldIndex, void* data, uint32_t dataSize) const override
         {
+           #if JucePlugin_AAXDSPExtension
+            if (fieldIndex >= AAXDSPExtension::firstPluginField)
+            {
+                if (dspExtension != nullptr)
+                    dspExtension->resetFieldData (fieldIndex, data, dataSize);
+
+                return AAX_SUCCESS;
+            }
+           #endif
+
             switch (fieldIndex)
             {
                 case JUCEAlgorithmIDs::pluginInstance:
@@ -1373,6 +1413,36 @@ namespace AAXClasses
 
             return AAX_SUCCESS;
         }
+
+       #if JucePlugin_AAXDSPExtension
+        AAX_Result GenerateCoefficients() override
+        {
+            const auto result = AAX_CEffectParameters::GenerateCoefficients();
+
+            // Uninitialize() deletes the controller.
+            if (auto* controller = Controller(); dspExtension != nullptr && controller != nullptr)
+                dspExtension->postPackets (*controller, true);
+
+            return result;
+        }
+
+        AAX_Result TimerWakeup() override
+        {
+            const auto result = AAX_CEffectParameters::TimerWakeup();
+
+            if (auto* controller = Controller(); dspExtension != nullptr && controller != nullptr)
+                dspExtension->postPackets (*controller, false);
+
+            return result;
+        }
+
+        // From the Direct Data timer (JuceAAX_DirectData).
+        void dspTimerWakeup (AAX_IPrivateDataAccess& privateData)
+        {
+            if (dspExtension != nullptr)
+                dspExtension->timerWakeup (privateData, dspProcessing);
+        }
+       #endif
 
         void setAudioProcessorParameter (AAX_CParamID paramID, double value)
         {
@@ -2683,6 +2753,43 @@ namespace AAXClasses
         const bool supportsMidiIn  = supportsMidiInput  (*pluginInstance);
         const bool supportsMidiOut = supportsMidiOutput (*pluginInstance);
 
+       #if JucePlugin_AAXDSPExtension
+        // processBlock for AAXDSPExtension::ProcessBlock, on whichever thread the extension calls it.
+        // Pro Tools prepares the plug-in (EffectInit, ResetFieldData) wherever its algorithm runs, so
+        // the processor is prepared for maxBufferSize here too.
+        bool processForDSP (AudioBuffer<float>& buffer)
+        {
+            // Also keeps the native process() off midiBuffer.
+            const ScopedLock sl (pluginInstance->getCallbackLock());
+
+            if (! isPrepared || pluginInstance->isSuspended())
+                return false;
+
+            const auto bypassed = ownedBypassParameter != nullptr && ownedBypassParameter->getValue() >= 0.5f;
+
+            for (int start = 0; start < buffer.getNumSamples(); start += maxBufferSize)
+            {
+                const auto length = jmin (maxBufferSize, buffer.getNumSamples() - start);
+                AudioBuffer<float> slice (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start, length);
+                process (slice.getArrayOfWritePointers(), slice.getNumChannels(), length, bypassed, nullptr, nullptr);
+            }
+
+            return true;
+        }
+
+        // Non-null when the plug-in adds a DSP algorithm (see AAXDSPExtension).
+        AAXDSPExtension* const dspExtension = pluginInstance->getAAXClientExtensions().getAAXDSPExtension();
+
+        struct DSPProcessing final : public AAXDSPExtension::ProcessBlock
+        {
+            explicit DSPProcessing (JuceAAX_Processor& p) : owner (p) {}
+            bool process (AudioBuffer<float>& buffer) override { return owner.processForDSP (buffer); }
+            JuceAAX_Processor& owner;
+        };
+
+        DSPProcessing dspProcessing { *this };
+       #endif
+
         /*  Pro Tools 2021 sends TransportStateChanged on the main thread, but we read
             the recording state on the audio thread.
             I'm not sure whether Pro Tools ensures that these calls are mutually
@@ -2760,6 +2867,29 @@ namespace AAXClasses
 
         JUCE_DECLARE_NON_COPYABLE (JuceAAX_Processor)
     };
+
+   #if JucePlugin_AAXDSPExtension
+    //==============================================================================
+    // Forwards the Direct Data timer to the instance's data model, for AAXDSPExtension.
+    class JuceAAX_DirectData final : public AAX_CEffectDirectData
+    {
+    public:
+        static AAX_CEffectDirectData* AAX_CALLBACK Create() { return new JuceAAX_DirectData(); }
+
+        AAX_Result TimerWakeup_PrivateDataAccess (AAX_IPrivateDataAccess* privateData) override
+        {
+            auto* processor = dynamic_cast<JuceAAX_Processor*> (EffectParameters());
+
+            // The host gave this Direct Data object another plug-in's data model?
+            jassert (processor != nullptr);
+
+            if (processor != nullptr && privateData != nullptr)
+                processor->dspTimerWakeup (*privateData);
+
+            return AAX_SUCCESS;
+        }
+    };
+   #endif
 
     //==============================================================================
     void JuceAAX_GUI::CreateViewContents()
@@ -3080,6 +3210,14 @@ namespace AAXClasses
         }
 
         check (desc.AddProcessProc_Native (algorithmProcessCallback, properties));
+
+       #if JucePlugin_AAXDSPExtension
+        if (const auto* dspExtension = extensions.getAAXDSPExtension())
+            dspExtension->describeComponent (desc,
+                                             *properties,
+                                             fullLayout.getMainInputChannelSet(),
+                                             fullLayout.getMainOutputChannelSet());
+       #endif
     }
 
     static void getPlugInDescription (AAX_IEffectDescriptor& descriptor, [[maybe_unused]] const AAX_IFeatureInfo* featureInfo, bool canARA, bool isEnhancedAudioSuite = false)
@@ -3157,6 +3295,11 @@ namespace AAXClasses
         // Native AAX...
         check (descriptor.AddProcPtr ((void*) JuceAAX_GUI::Create,        kAAX_ProcPtrID_Create_EffectGUI));
         check (descriptor.AddProcPtr ((void*) JuceAAX_Processor::Create,  kAAX_ProcPtrID_Create_EffectParameters));
+
+       #if JucePlugin_AAXDSPExtension
+        if (extensions.getAAXDSPExtension() != nullptr)
+            check (descriptor.AddProcPtr ((void*) JuceAAX_DirectData::Create, kAAX_ProcPtrID_Create_EffectDirectData));
+       #endif
 
         Array<int32> pluginIds;
 
