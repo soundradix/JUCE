@@ -272,7 +272,7 @@ Using EGL, rather than GLX, broadens the range of hardware we can deploy JUCE
 on.
 
 
-# Version 8.0.16
+# Version 8.0.17
 
 ## Change
 
