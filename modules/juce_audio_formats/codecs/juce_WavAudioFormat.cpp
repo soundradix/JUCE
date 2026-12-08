@@ -2453,6 +2453,123 @@ struct WaveAudioFormatTests final : public UnitTest
                 expectEquals (reader->metadataValues["CueLabel0Text"], String ("ab"));
             }
         }
+
+        {
+            beginTest ("Files declaring an unsupported bit depth are rejected");
+
+            const auto wav = createPcmWav (1, 12, 8, std::vector<uint8> (8, 0x80));
+            expect (createReader (wav) == nullptr);
+        }
+
+        {
+            beginTest ("Files with the maximum channel count can be read");
+
+            // 8-bit is the widest depth for which a frame of the maximum channel count fits the block-align field
+            constexpr auto numChannels = std::numeric_limits<uint16>::max();
+            constexpr int numFrames = 2;
+            const auto dataBytes = createInterleavedPattern (numChannels, numFrames);
+
+            const auto wav = createPcmWav (numChannels, 8, (uint32) dataBytes.size(), dataBytes);
+            const auto reader = createReader (wav);
+            expect (reader != nullptr);
+
+            if (reader == nullptr)
+                return;
+
+            expectEquals ((int) reader->numChannels, (int) numChannels);
+            expectEquals (reader->lengthInSamples, (int64) numFrames);
+
+            AudioBuffer<float> result (numChannels, numFrames);
+            expect (reader->read (&result, 0, numFrames, 0, true, true));
+
+            for (const int channel : { 0, 1, (int) numChannels - 1 })
+                for (int frame = 0; frame < numFrames; ++frame)
+                    expect (approximatelyEqual (result.getSample (channel, frame), expectedUnsigned8BitSample (channel, frame)));
+        }
+
+        {
+            beginTest ("Writers are not created for channel counts or frame sizes that the header cannot describe");
+
+            constexpr auto maxChannels = std::numeric_limits<uint16>::max();
+
+            expect (createWriter (0, 8) == nullptr);
+            expect (createWriter (maxChannels + 1, 8) == nullptr);
+            expect (createWriter (maxChannels, 16) == nullptr);
+            expect (createWriter (maxChannels, 8, 96000.0) == nullptr);
+            expect (createWriter (maxChannels, 8) != nullptr);
+        }
+
+        {
+            beginTest ("Implausibly large metadata chunks are skipped");
+
+            const auto wav = createPcm8Wav (2, { 0x80, 0x81 }, [] (OutputStream& out)
+            {
+                out.writeInt (WavFileHelpers::chunkName ("bext"));
+                out.writeInt ((int) 0x80000000);
+            });
+
+            // A stream of unknown length can't reject the chunk for being longer than the stream
+            const auto reader = rawToUniquePtr (WavAudioFormat().createReaderFor (new UnknownLengthInputStream (wav), true));
+            expect (reader != nullptr);
+
+            if (reader != nullptr)
+            {
+                expectEquals (reader->lengthInSamples, (int64) 2);
+                expect (! reader->metadataValues.containsKey (WavAudioFormat::bwavDescription));
+            }
+        }
+
+        {
+            beginTest ("Malformed cue label sub-chunks are not read beyond their LIST chunk");
+
+            const auto wav = createPcm8Wav (2, { 0x80, 0x81 }, [] (OutputStream& out)
+            {
+                out.writeInt (WavFileHelpers::chunkName ("LIST"));
+                out.writeInt (4 + 8 + 2 + 8 + 7 + 1);               // adtl, a truncated label, a valid label and its pad byte
+                out.writeInt (WavFileHelpers::chunkName ("adtl"));
+                out.writeInt (WavFileHelpers::chunkName ("labl"));
+                out.writeInt (2);                                   // too short to hold a cue ID
+                out.writeShort (0);
+                out.writeInt (WavFileHelpers::chunkName ("labl"));
+                out.writeInt (7);
+                out.writeInt (1);
+                out.write ("ab\0", 3);
+                out.writeByte (0);
+
+                out.writeInt (WavFileHelpers::chunkName ("LIST"));
+                out.writeInt (4 + 8);                               // adtl and a note header with no body
+                out.writeInt (WavFileHelpers::chunkName ("adtl"));
+                out.writeInt (WavFileHelpers::chunkName ("note"));
+                out.writeInt (1000);                                // longer than the enclosing chunk
+            });
+
+            const auto reader = createReader (wav);
+            expect (reader != nullptr);
+
+            if (reader != nullptr)
+            {
+                expectEquals (reader->metadataValues["NumCueLabels"], String ("1"));
+                expectEquals (reader->metadataValues["CueLabel0Text"], String ("ab"));
+                expect (! reader->metadataValues.containsKey ("CueNote0Text"));
+            }
+        }
+
+        {
+            beginTest ("A truncated LIST chunk on a stream of unknown length does not hang the reader");
+
+            const auto wav = createPcm8Wav (2, { 0x80, 0x81 }, [] (OutputStream& out)
+            {
+                out.writeInt (WavFileHelpers::chunkName ("LIST"));
+                out.writeInt (100);                                 // claims more than the stream holds
+                out.writeInt (WavFileHelpers::chunkName ("adtl"));
+            });
+
+            const auto reader = rawToUniquePtr (WavAudioFormat().createReaderFor (new UnknownLengthInputStream (wav), true));
+            expect (reader != nullptr);
+
+            if (reader != nullptr)
+                expectEquals (reader->lengthInSamples, (int64) 2);
+        }
     }
 
 private:
@@ -2489,6 +2606,14 @@ private:
         std::unique_ptr<AudioFormatReader> reader;
     };
 
+    // Reads from a block without reporting its length, as a network stream might
+    struct UnknownLengthInputStream final : public MemoryInputStream
+    {
+        explicit UnknownLengthInputStream (const MemoryBlock& mb) : MemoryInputStream (mb, true) {}
+
+        int64 getTotalLength() override { return -1; }
+    };
+
     MemoryBlock writeToBlock (WavAudioFormat& format, const StringMap& meta)
     {
         MemoryBlock mb;
@@ -2512,26 +2637,34 @@ private:
         return mb;
     }
 
-    /*  Creates a minimal 8-bit mono PCM wav file. The declared length of the data chunk may
-        differ from the number of data bytes actually written, in order to simulate malformed files.
+    /*  Creates a minimal PCM wav file. The declared length of the data chunk may differ from
+        the number of data bytes actually written, in order to simulate malformed files.
     */
-    static MemoryBlock createPcm8Wav (uint32 declaredDataLength,
-                                      const std::vector<uint8>& dataBytes,
-                                      const std::function<void (OutputStream&)>& appendTrailingChunks = nullptr)
+    static MemoryBlock createPcmWav (uint16 numChannels,
+                                     uint16 bitsPerSample,
+                                     uint32 declaredDataLength,
+                                     const std::vector<uint8>& dataBytes,
+                                     const std::function<void (OutputStream&)>& appendTrailingChunks = nullptr)
     {
         using namespace WavFileHelpers;
+
+        constexpr int sampleRate = 44100;
+        const auto bytesPerFrame = numChannels * bitsPerSample / 8;
+
+        // The block-align field is 16 bits wide, so this helper can't describe a wider frame
+        jassert (bytesPerFrame <= std::numeric_limits<uint16>::max());
 
         MemoryOutputStream body;
         body.writeInt (chunkName ("WAVE"));
 
         body.writeInt (chunkName ("fmt "));
         body.writeInt (16);
-        body.writeShort (1);        // WAVE_FORMAT_PCM
-        body.writeShort (1);        // channels
-        body.writeInt (44100);      // sample rate
-        body.writeInt (44100);      // bytes per second
-        body.writeShort (1);        // block align
-        body.writeShort (8);        // bits per sample
+        body.writeShort (1);                            // WAVE_FORMAT_PCM
+        body.writeShort ((short) numChannels);
+        body.writeInt (sampleRate);
+        body.writeInt (sampleRate * bytesPerFrame);     // bytes per second
+        body.writeShort ((short) bytesPerFrame);        // block align
+        body.writeShort ((short) bitsPerSample);
 
         body.writeInt (chunkName ("data"));
         body.writeInt ((int) declaredDataLength);
@@ -2547,9 +2680,42 @@ private:
         return out.getMemoryBlock();
     }
 
+    static MemoryBlock createPcm8Wav (uint32 declaredDataLength,
+                                      const std::vector<uint8>& dataBytes,
+                                      const std::function<void (OutputStream&)>& appendTrailingChunks = nullptr)
+    {
+        return createPcmWav (1, 8, declaredDataLength, dataBytes, appendTrailingChunks);
+    }
+
     static std::unique_ptr<AudioFormatReader> createReader (const MemoryBlock& mb)
     {
         return rawToUniquePtr (WavAudioFormat().createReaderFor (new MemoryInputStream (mb, true), true));
+    }
+
+    static std::unique_ptr<AudioFormatWriter> createWriter (int numChannels, int bitsPerSample, double sampleRate = 44100.0)
+    {
+        std::unique_ptr<OutputStream> stream = std::make_unique<MemoryOutputStream>();
+
+        return WavAudioFormat().createWriterFor (stream, AudioFormatWriterOptions{}.withSampleRate (sampleRate)
+                                                                                   .withNumChannels (numChannels)
+                                                                                   .withBitsPerSample (bitsPerSample));
+    }
+
+    // Interleaved 8-bit sample data in which each sample identifies its channel and frame.
+    static std::vector<uint8> createInterleavedPattern (int numChannels, int numFrames)
+    {
+        std::vector<uint8> bytes;
+
+        for (int frame = 0; frame < numFrames; ++frame)
+            for (int channel = 0; channel < numChannels; ++channel)
+                bytes.push_back ((uint8) (channel + frame));
+
+        return bytes;
+    }
+
+    static float expectedUnsigned8BitSample (int channel, int frame)
+    {
+        return (float) ((uint8) (channel + frame) - 128) / 128.0f;
     }
 
     StringPairArray getMetadataAfterReading (WavAudioFormat& format, const MemoryBlock& mb)
