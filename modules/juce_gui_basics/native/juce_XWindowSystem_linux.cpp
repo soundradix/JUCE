@@ -620,20 +620,6 @@ enum
              if (std::tuple (major, minor) < std::tuple (2, 2))
                  return {};
 
-             unsigned char maskData[XIMaskLen (XI_LASTEVENT)] = {};
-             XISetMask (maskData, XI_HierarchyChanged);
-
-             XIEventMask eventMask;
-             eventMask.deviceid = XIAllDevices;
-             eventMask.mask_len = sizeof (maskData);
-             eventMask.mask = maskData;
-
-             X11Symbols::getInstance()->xiSelectEvents (display,
-                                                        X11Symbols::getInstance()->xDefaultRootWindow (display),
-                                                        &eventMask,
-                                                        1);
-             X11Symbols::getInstance()->xFlush (display);
-
              return xinputOpcode;
          });
 
@@ -653,62 +639,41 @@ enum
              return true;
          });
 
-         int numDevices = 0;
-         auto* info = X11Symbols::getInstance()->xiQueryDevice (display, XIAllDevices, &numDevices);
+         // The slave devices behind a master pointer can report buttons and motion separately, as
+         // they do under Xwayland. Selecting on the master devices means that the implicit grab
+         // from a button press also covers the motion that follows it.
+         unsigned char maskData[XIMaskLen (XI_LASTEVENT)] = {};
+         XISetMask (maskData, XI_Motion);
 
-         if (info == nullptr)
-             return;
-
-         const ScopeGuard scope { [info] { X11Symbols::getInstance()->xiFreeDeviceInfo (info); } };
-
-         for (auto& deviceInfo : makeRange (info, info + numDevices))
+         if (shouldHandleMouseClicks)
          {
-             if (deviceInfo.use != XISlavePointer)
-                continue;
-
-             unsigned char maskData[XIMaskLen (XI_LASTEVENT)] = {};
-
-             if (shouldHandleMouseClicks)
-             {
-                 const auto isTouchCapable = std::any_of (deviceInfo.classes,
-                                                          deviceInfo.classes + deviceInfo.num_classes,
-                                                          [] (const auto& x) { return x->type == XITouchClass; });
-
-                 if (isTouchCapable)
-                 {
-                    XISetMask (maskData, XI_TouchBegin);
-                    XISetMask (maskData, XI_TouchUpdate);
-                    XISetMask (maskData, XI_TouchEnd);
-                 }
-             }
-
-             const auto isButtonCapable = std::any_of (deviceInfo.classes,
-                                                       deviceInfo.classes + deviceInfo.num_classes,
-                                                       [] (const auto& x) { return x->type == XIButtonClass; });
-
-             if (isButtonCapable)
-             {
-                 XISetMask (maskData, XI_Motion);
-
-                 if (shouldHandleMouseClicks)
-                 {
-                    XISetMask (maskData, XI_ButtonPress);
-                    XISetMask (maskData, XI_ButtonRelease);
-                 }
-             }
-
-             XIEventMask eventMask;
-             eventMask.deviceid = deviceInfo.deviceid;
-             eventMask.mask_len = sizeof (maskData);
-             eventMask.mask = maskData;
-
-             X11Symbols::getInstance()->xiSelectEvents (display,
-                                                        windowH,
-                                                        &eventMask,
-                                                        1);
+             XISetMask (maskData, XI_ButtonPress);
+             XISetMask (maskData, XI_ButtonRelease);
+             XISetMask (maskData, XI_TouchBegin);
+             XISetMask (maskData, XI_TouchUpdate);
+             XISetMask (maskData, XI_TouchEnd);
          }
 
+         XIEventMask eventMask;
+         eventMask.deviceid = XIAllMasterDevices;
+         eventMask.mask_len = sizeof (maskData);
+         eventMask.mask = maskData;
+
+         X11Symbols::getInstance()->xiSelectEvents (display, windowH, &eventMask, 1);
          X11Symbols::getInstance()->xFlush (display);
+     }
+
+     static std::optional<int> getClientPointer (::Display* display)
+     {
+         if (! setupXI2 (display))
+             return {};
+
+         int deviceId = 0;
+
+         if (! X11Symbols::getInstance()->xiGetClientPointer (display, None, &deviceId))
+             return {};
+
+         return deviceId;
      }
  }
 #endif
@@ -1739,8 +1704,6 @@ static int getAllEventsMask (bool ignoresMouseClicks)
     unsigned long info[2] = { 0, 1 };
     xchangeProperty (windowH, atoms.XembedInfo, atoms.XembedInfo, 32, (unsigned char*) info, 2);
 
-    windowHandles.push_back (windowH);
-
    #if JUCE_USE_XINPUT
     XInputHelpers::registerForXI2Events (display, windowH);
    #endif
@@ -1750,12 +1713,6 @@ static int getAllEventsMask (bool ignoresMouseClicks)
 
 void XWindowSystem::destroyWindow (::Window windowH)
 {
-    if (auto it = std::find (windowHandles.begin(), windowHandles.end(), windowH);
-        it != windowHandles.end())
-    {
-        windowHandles.erase (it);
-    }
-
     auto* peer = dynamic_cast<LinuxComponentPeer*> (getPeerFor (windowH));
 
     if (peer == nullptr)
@@ -1905,19 +1862,7 @@ std::optional<unsigned long> XWindowSystem::setBounds (::Window windowH, Rectang
             }
         }
 
-        updateConstraints (windowH, *peer);
-
-        XWindowSystemUtilities::ScopedXLock xLock;
-
-        if (auto hints = makeXFreePtr (X11Symbols::getInstance()->xAllocSizeHints()))
-        {
-            hints->flags  = USSize | USPosition;
-            hints->x      = newBounds.getX();
-            hints->y      = newBounds.getY();
-            hints->width  = newBounds.getWidth();
-            hints->height = newBounds.getHeight();
-            X11Symbols::getInstance()->xSetWMNormalHints (display, windowH, hints.get());
-        }
+        updateSizeHints (windowH, *peer, newBounds);
 
         const auto nativeWindowBorder = std::invoke ([&]() -> BorderSize<int>
         {
@@ -1927,6 +1872,7 @@ std::optional<unsigned long> XWindowSystem::setBounds (::Window windowH, Rectang
             return {};
         });
 
+        const XWindowSystemUtilities::ScopedXLock xLock;
         const auto serial = X11Symbols::getInstance()->xNextRequest (display);
         X11Symbols::getInstance()->xMoveResizeWindow (display, windowH,
                                                       newBounds.getX() - nativeWindowBorder.getLeft(),
@@ -1949,7 +1895,7 @@ void XWindowSystem::startHostManagedResize (::Window windowH,
 
     XWindowSystemUtilities::ScopedXLock xLock;
 
-    X11Symbols::getInstance()->xUngrabPointer (display, CurrentTime);
+    ungrabPointer();
 
     const auto root = X11Symbols::getInstance()->xRootWindow (display, X11Symbols::getInstance()->xDefaultScreen (display));
     const auto mouseDown = getCurrentMousePosition();
@@ -2001,23 +1947,74 @@ void XWindowSystem::startHostManagedResize (::Window windowH,
                                            unalignedPointerCast<XEvent*> (&clientMsg));
 }
 
-void XWindowSystem::updateConstraints (::Window windowH) const
+bool XWindowSystem::grabPointerForExternalDrag (::Window windowH, Cursor cursor) const
 {
-    if (auto* peer = getPeerFor (windowH))
-        updateConstraints (windowH, *peer);
+    XWindowSystemUtilities::ScopedXLock xLock;
+
+   #if JUCE_USE_XINPUT
+    // The X server refuses a core grab while the pointer has an XInput grab, and a button press
+    // delivered as an XInput event creates one.
+    if (const auto pointer = XInputHelpers::getClientPointer (display))
+    {
+        unsigned char maskData[XIMaskLen (XI_LASTEVENT)] = {};
+        XISetMask (maskData, XI_Motion);
+        XISetMask (maskData, XI_ButtonRelease);
+
+        XIEventMask eventMask;
+        eventMask.deviceid = *pointer;
+        eventMask.mask_len = sizeof (maskData);
+        eventMask.mask = maskData;
+
+        // All events go to the grabbing window, so that the drag also tracks the pointer and ends
+        // correctly over this application's other windows.
+        return X11Symbols::getInstance()->xiGrabDevice (display, *pointer, windowH, CurrentTime, cursor,
+                                                        GrabModeAsync, GrabModeAsync, False, &eventMask) == GrabSuccess;
+    }
+   #endif
+
+    const auto eventMask = (unsigned int) (Button1MotionMask | ButtonReleaseMask);
+
+    if (X11Symbols::getInstance()->xGrabPointer (display, windowH, True, eventMask,
+                                                 GrabModeAsync, GrabModeAsync, None, None, CurrentTime) != GrabSuccess)
+        return false;
+
+    // No other method of changing the pointer seems to work, this call is needed from this very context
+    X11Symbols::getInstance()->xChangeActivePointerGrab (display, eventMask, cursor, CurrentTime);
+    return true;
 }
 
-void XWindowSystem::updateConstraints (::Window windowH, ComponentPeer& peer) const
+void XWindowSystem::ungrabPointer() const
+{
+    XWindowSystemUtilities::ScopedXLock xLock;
+
+   #if JUCE_USE_XINPUT
+    if (const auto pointer = XInputHelpers::getClientPointer (display))
+    {
+        X11Symbols::getInstance()->xiUngrabDevice (display, *pointer, CurrentTime);
+        return;
+    }
+   #endif
+
+    X11Symbols::getInstance()->xUngrabPointer (display, CurrentTime);
+}
+
+void XWindowSystem::updateSizeHints (::Window windowH, ComponentPeer& peer, Rectangle<int> physicalBounds) const
 {
     XWindowSystemUtilities::ScopedXLock xLock;
 
     if (auto hints = makeXFreePtr (X11Symbols::getInstance()->xAllocSizeHints()))
     {
+        hints->flags  = USSize | USPosition;
+        hints->x      = physicalBounds.getX();
+        hints->y      = physicalBounds.getY();
+        hints->width  = physicalBounds.getWidth();
+        hints->height = physicalBounds.getHeight();
+
         if ((peer.getStyleFlags() & ComponentPeer::windowIsResizable) == 0)
         {
-            hints->min_width  = hints->max_width  = (int) (peer.getPlatformScaleFactor() * peer.getBounds().getWidth());
-            hints->min_height = hints->max_height = (int) (peer.getPlatformScaleFactor() * peer.getBounds().getHeight());
-            hints->flags = PMinSize | PMaxSize;
+            hints->min_width  = hints->max_width  = physicalBounds.getWidth();
+            hints->min_height = hints->max_height = physicalBounds.getHeight();
+            hints->flags |= PMinSize | PMaxSize;
         }
         else if (auto* c = peer.getConstrainer())
         {
@@ -2032,11 +2029,35 @@ void XWindowSystem::updateConstraints (::Window windowH, ComponentPeer& peer) co
             const auto factor       = peer.getPlatformScaleFactor();
             const auto leftAndRight = windowBorder.getLeftAndRight();
             const auto topAndBottom = windowBorder.getTopAndBottom();
-            hints->min_width  = jmax (1, (int) (factor * c->getMinimumWidth())  - leftAndRight);
-            hints->max_width  = jmax (1, (int) (factor * c->getMaximumWidth())  - leftAndRight);
-            hints->min_height = jmax (1, (int) (factor * c->getMinimumHeight()) - topAndBottom);
-            hints->max_height = jmax (1, (int) (factor * c->getMaximumHeight()) - topAndBottom);
-            hints->flags = PMinSize | PMaxSize;
+
+            const auto scaledLimit = [factor] (int limit, int border)
+            {
+                const auto scaled = jmin ((double) std::numeric_limits<int>::max(), factor * limit);
+                return jmax (1, (int) scaled - border);
+            };
+
+            // The window manager can't call the constrainer during a resize, so find the limits
+            // by checking out-of-range sizes. This accounts for constrainers that wrap another
+            // constrainer.
+            const auto current = windowBorder.addedTo ((physicalBounds.toDouble() / factor).toNearestInt());
+            const auto largeExtent = 0x00ffffff;
+            const Rectangle<int> unlimited { -largeExtent, -largeExtent, 4 * largeExtent, 4 * largeExtent };
+
+            const auto constrainedSize = [&] (int extent)
+            {
+                auto bounds = current.withSize (extent, extent);
+                c->checkBounds (bounds, current, unlimited, false, false, true, true);
+                return bounds;
+            };
+
+            const auto smallest = constrainedSize (0);
+            const auto largest  = constrainedSize (largeExtent);
+
+            hints->min_width  = scaledLimit (smallest.getWidth(),  leftAndRight);
+            hints->max_width  = scaledLimit (largest.getWidth(),   leftAndRight);
+            hints->min_height = scaledLimit (smallest.getHeight(), topAndBottom);
+            hints->max_height = scaledLimit (largest.getHeight(),  topAndBottom);
+            hints->flags |= PMinSize | PMaxSize;
         }
 
         X11Symbols::getInstance()->xSetWMNormalHints (display, windowH, hints.get());
@@ -2423,7 +2444,7 @@ void XWindowSystem::setScreenSaverEnabled (bool enabled) const
     NullCheckedInvocation::invoke (xScreenSaverSuspend, display, ! enabled);
 }
 
-Point<float> XWindowSystem::getCurrentMousePosition() const
+Point<int> XWindowSystem::queryPointerPosition() const
 {
     Window root, child;
     int x, y, winx, winy;
@@ -2440,7 +2461,27 @@ Point<float> XWindowSystem::getCurrentMousePosition() const
         x = y = -1;
     }
 
-    return { (float) x, (float) y };
+    return { x, y };
+}
+
+Point<float> XWindowSystem::getCurrentMousePosition() const
+{
+    const auto reportedPosition = queryPointerPosition();
+
+    if (lastForwardedClick.has_value() && lastForwardedClick->isCurrent (reportedPosition))
+        return lastForwardedClick->screenPosition.toFloat();
+
+    return reportedPosition.toFloat();
+}
+
+void XWindowSystem::clickForwarded (const XButtonEvent& buttonEvent)
+{
+    lastForwardedClick = ForwardedClick { { buttonEvent.x_root, buttonEvent.y_root }, queryPointerPosition() };
+}
+
+void XWindowSystem::pointerSeenByServer()
+{
+    lastForwardedClick.reset();
 }
 
 void XWindowSystem::setMousePosition (Point<float> pos) const
@@ -4224,12 +4265,6 @@ void XWindowSystem::handleXIDeviceEvent (LinuxComponentPeer* peer, int eventType
     if (eventType == XI_TouchEnd)
         sendTouchEvent (MouseInputSource::offscreenMousePos, modsToSend.withoutMouseButtons());
 }
-
-void XWindowSystem::updateXInputDevices() const
-{
-    for (auto wh : windowHandles)
-        XInputHelpers::registerForXI2Events (display, wh);
-}
 #endif
 
 //==============================================================================
@@ -4253,6 +4288,21 @@ void XWindowSystem::windowMessageReceive (XEvent& event)
        #endif
         {
             auto* instance = getInstance();
+
+            // A client that hosts one of our windows, such as a system tray, forwards a click
+            // to it as a synthesised ButtonPress when the pointer is over the host's own surface
+            // rather than over the window. Any other pointer event comes from the X server
+            // having seen the pointer.
+            if (event.xany.send_event)
+            {
+                if (event.xany.type == ButtonPress)
+                    instance->clickForwarded (event.xbutton);
+            }
+            else if (event.xany.type == ButtonPress || event.xany.type == ButtonRelease
+                     || event.xany.type == MotionNotify || event.xany.type == EnterNotify)
+            {
+                instance->pointerSeenByServer();
+            }
 
             if (auto* xSettings = instance->getXSettings())
             {
@@ -4279,7 +4329,13 @@ void XWindowSystem::windowMessageReceive (XEvent& event)
                     case ButtonPress:
                     case ButtonRelease:
                     case MotionNotify:
-                        return;
+                        // Events with send_event set were synthesised by another client, such as GNOME
+                        // Shell forwarding a click to a tray icon. They have no XInput counterpart, so
+                        // they must be handled here.
+                        if (! event.xany.send_event)
+                            return;
+
+                        break;
                 }
 
                 if (event.xcookie.type == GenericEvent && event.xcookie.extension == xInputOpcode)
@@ -4293,8 +4349,10 @@ void XWindowSystem::windowMessageReceive (XEvent& event)
 
                     switch (event.xcookie.evtype)
                     {
-                        case XI_HierarchyChanged:
-                            instance->updateXInputDevices();
+                        case XI_Enter:
+                        case XI_Leave:
+                            // A grab on a master device reports pointer crossings as XInput events
+                            // too. The core events for the same crossings are the ones handled.
                             break;
 
                         case XI_ButtonPress:
