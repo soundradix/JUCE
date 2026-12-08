@@ -1180,20 +1180,29 @@ private:
         constexpr size_t numExtraBytes = 32;
 
         if (numChans < 0)
-            detail::failToAllocate();
+            failToAllocate();
 
         // GCC 7 warns about a sign conversion if this cast is written inside the comparisons below
         const auto numChannelsToAllocate = (size_t) numChans;
 
         if (maxNumBytes / (2 * sizeof (Type*)) <= numChannelsToAllocate)
-            detail::failToAllocate();
+            failToAllocate();
 
         const auto maxNumSampleBytes = maxNumBytes - channelListSize - numExtraBytes;
 
         if (numChannelsToAllocate != 0 && (maxNumSampleBytes / sizeof (Type)) / numChannelsToAllocate < numSamplesPerChannel)
-            detail::failToAllocate();
+            failToAllocate();
 
         return numChannelsToAllocate * numSamplesPerChannel * sizeof (Type) + channelListSize + numExtraBytes;
+    }
+
+    [[noreturn]] static void failToAllocate()
+    {
+       #if JUCE_EXCEPTIONS_DISABLED
+        std::terminate();
+       #else
+        throw std::bad_alloc();
+       #endif
     }
 
     void allocateData()
