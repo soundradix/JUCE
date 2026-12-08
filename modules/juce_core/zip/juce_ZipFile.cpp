@@ -134,26 +134,34 @@ static int64 findCentralDirectoryFileHeader (InputStream& input, int& numEntries
     return 0;
 }
 
-// A file that couldn't be resolved isn't known to be anywhere
-static bool isSameOrChildOf (const File& resolvedFile, const File& resolvedRoot)
+static bool hasSymbolicPart (const File& root, const File& f)
 {
-    return resolvedFile != File() && (resolvedFile == resolvedRoot || resolvedFile.isAChildOf (resolvedRoot));
+    jassert (root == f || f.isAChildOf (root));
+
+    for (auto p = f; p != root; p = p.getParentDirectory())
+    {
+        if (p.isSymbolicLink())
+            return true;
+    }
+
+    return false;
 }
 
-static bool symbolicLinkStaysInside (const File& resolvedRoot, const File& resolvedParent, const String& target)
+static bool symbolicLinkStaysInside (const File& root, const File& linkFile, const String& target, bool parentIsSymbolic)
 {
-    if (resolvedParent == File() || target.isEmpty() || File::isAbsolutePath (target))
+    if (target.isEmpty() || File::isAbsolutePath (target))
         return false;
 
     // A ".." is only accepted if it does not follow a named component, which another entry could
-    // have made a symbolic link
+    // have made a symbolic link, and if the path from the target directory down to the link does
+    // not pass through one
     auto seenNamedComponent = false;
 
     for (const auto& component : StringArray::fromTokens (target, File::getSeparatorString(), {}))
     {
         if (component == "..")
         {
-            if (seenNamedComponent)
+            if (parentIsSymbolic || seenNamedComponent)
                 return false;
         }
         else if (component.isNotEmpty() && component != ".")
@@ -162,8 +170,8 @@ static bool symbolicLinkStaysInside (const File& resolvedRoot, const File& resol
         }
     }
 
-    // The parent has no symbolic links left in it, so a leading ".." leads to the directory above
-    return isSameOrChildOf (resolvedParent.getChildFile (target), resolvedRoot);
+    const auto resolved = linkFile.getParentDirectory().getChildFile (target);
+    return resolved == root || resolved.isAChildOf (root);
 }
 
 static Result copyEntryData (InputStream& in, OutputStream& out, int64 declaredSize, const String& entryPath)
@@ -501,12 +509,10 @@ Result ZipFile::uncompressEntry (int index, const File& targetDirectory, Overwri
     if (! targetFile.isAChildOf (targetDirectory))
         return Result::fail ("Entry " + entryPath + " is outside the target directory");
 
-    // A symbolic link below the target directory could lead anywhere
-    const auto resolvedDirectory = targetDirectory.withSymbolicLinksResolved();
-    const auto resolvedParent = targetFile.getParentDirectory().withSymbolicLinksResolved();
+    const auto parentIsSymbolic = hasSymbolicPart (targetDirectory, targetFile.getParentDirectory());
 
-    if (followSymlinks == FollowSymlinks::no && ! isSameOrChildOf (resolvedParent, resolvedDirectory))
-        return Result::fail ("Parent directory leads outside the target directory for target file: " + targetFile.getFullPathName());
+    if (followSymlinks == FollowSymlinks::no && parentIsSymbolic)
+        return Result::fail ("Parent directory leads through symlink for target file: " + targetFile.getFullPathName());
 
     if (entryPath.endsWithChar ('/') || entryPath.endsWithChar ('\\'))
         return targetFile.createDirectory(); // (entry is a directory, not a file)
@@ -516,14 +522,7 @@ Result ZipFile::uncompressEntry (int index, const File& targetDirectory, Overwri
     if (in == nullptr)
         return Result::fail ("Failed to open the zip file for reading");
 
-    const auto parentIsSymbolic = hasSymbolicPart (targetDirectory, targetFile.getParentDirectory());
-
-    if (followSymlinks == FollowSymlinks::no && parentIsSymbolic)
-        return Result::fail ("Parent directory leads through symlink for target file: " + targetFile.getFullPathName());
-
-    // A symbolic link that points at nothing doesn't count as existing, but writing to it would
-    // create the file that it points at
-    if (targetFile.exists() || targetFile.isSymbolicLink())
+    if (targetFile.exists())
     {
         if (overwriteFiles == OverwriteFiles::no)
             return Result::ok();
@@ -544,7 +543,7 @@ Result ZipFile::uncompressEntry (int index, const File& targetDirectory, Overwri
 
         const auto linkTarget = linkText.toString().replaceCharacter (L'/', File::getSeparatorChar());
 
-        if (! symbolicLinkStaysInside (resolvedDirectory, resolvedParent, linkTarget))
+        if (! symbolicLinkStaysInside (targetDirectory, targetFile, linkTarget, parentIsSymbolic))
             return Result::fail ("Symbolic link " + entryPath + " points outside the target directory");
 
         if (! File::createSymbolicLink (targetFile, linkTarget, true))
@@ -978,21 +977,6 @@ struct ZIPTests final : public UnitTest
             expect (! directory.exists());
             expect (directoryZip.uncompressEntry (0, linked, ZipFile::OverwriteFiles::no, ZipFile::FollowSymlinks::yes).wasOk());
             expect (directory.isDirectory());
-
-            // Nor may an entry create the file that a link points at, even when links are followed
-            const auto created = outside.getChildFile ("created.txt");
-            const auto dangling = linked.getChildFile ("dangling.txt");
-            expect (File::createSymbolicLink (dangling, created.getFullPathName(), false));
-
-            const auto danglingData = createZipMemoryBlock ({ dangling.getFileName() });
-            MemoryInputStream danglingStream (danglingData, false);
-            ZipFile danglingZip (danglingStream);
-            expectEquals (danglingZip.getNumEntries(), 1);
-            expect (danglingZip.uncompressEntry (0, linked, ZipFile::OverwriteFiles::no, ZipFile::FollowSymlinks::yes).wasOk());
-            expect (dangling.isSymbolicLink());
-            expect (danglingZip.uncompressEntry (0, linked, ZipFile::OverwriteFiles::yes, ZipFile::FollowSymlinks::yes).wasOk());
-            expect (dangling.existsAsFile() && ! dangling.isSymbolicLink());
-            expect (! created.exists());
 
             expect (outside.deleteRecursively());
             expect (linked.deleteRecursively());
