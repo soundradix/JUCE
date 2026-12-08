@@ -487,6 +487,39 @@ public:
             expect (a.matches (b.getData(), b.getSize()));
             expect (! a.matches (c.getData(), c.getSize()));
         });
+
+        testCase ("Base64 encoding round-trips blocks of any size", [&]
+        {
+            const size_t sizes[] { 0, 1, 2, 3, 4, 100 };
+
+            for (const auto size : sizes)
+            {
+                MemoryBlock original { size };
+
+                for (size_t i = 0; i < size; ++i)
+                    original[i] = (char) (i * 37 + 1);
+
+                MemoryBlock decoded { "abc", 3 };
+
+                expect (decoded.fromBase64Encoding (original.toBase64Encoding()));
+                expect (decoded == original);
+            }
+        });
+
+        testCase ("fromBase64Encoding rejects a size that the text can't hold", [&]
+        {
+            const MemoryBlock original { "abc", 3 };
+            auto block = original;
+
+            for (const auto* text : { "-1.AAAA", "4.AAAA", "1500000000.AAAA", "1." })
+            {
+                expect (! block.fromBase64Encoding (text));
+                expect (block == original);
+            }
+
+            expect (block.fromBase64Encoding ("3.AAAA"));
+            expect (block.getSize() == 3);
+        });
     }
 };
 
