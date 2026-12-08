@@ -36,6 +36,10 @@ about changes and bugfixes please see the git log and BREAKING_CHANGES.md.
   - Improved multi-touch support on Linux and Windows
   - Improved the CMake build system for headless environments
 
+## Version 8.0.16
+
+  - Added protection against malformed String input
+
 ## Version 8.0.15
 
   - Fixed the behaviour of loadFromHexString
