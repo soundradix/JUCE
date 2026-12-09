@@ -558,6 +558,23 @@ public:
             expect (channelStartsWithValue (data.outputs[2], 3, 7.0f));
         }
 
+        beginTest ("ClientBufferMapper::setHostActive leaves buses the host deactivated inactive");
+        {
+            ProcessorWithSidechain processor;
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+
+            mapper.setInputBusHostActive (0, true);
+            mapper.setOutputBusHostActive (0, true);
+            mapper.setInputBusHostActive (1, false);
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (! mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
         beginTest ("HostBufferMapper reorders channels correctly");
         {
             HostBufferMapper mapper;
@@ -708,6 +725,32 @@ public:
 
 private:
     //==============================================================================
+    struct ProcessorWithSidechain final : public AudioProcessor
+    {
+        ProcessorWithSidechain()
+            : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo())
+                                               .withInput ("Sidechain", AudioChannelSet::stereo())
+                                               .withOutput ("Output", AudioChannelSet::stereo())) {}
+
+        const String getName() const override                         { return "Processor With Sidechain"; }
+        double getTailLengthSeconds() const override                  { return {}; }
+        bool acceptsMidi() const override                             { return {}; }
+        bool producesMidi() const override                            { return {}; }
+        AudioProcessorEditor* createEditor() override                 { return {}; }
+        bool hasEditor() const override                               { return {}; }
+        int getNumPrograms() override                                 { return 1; }
+        int getCurrentProgram() override                              { return {}; }
+        void setCurrentProgram (int) override                         {}
+        const String getProgramName (int) override                    { return {}; }
+        void changeProgramName (int, const String&) override          {}
+        void getStateInformation (MemoryBlock&) override              {}
+        void setStateInformation (const void*, int) override          {}
+        void prepareToPlay (double, int) override                     {}
+        void releaseResources() override                              {}
+        void processBlock (AudioBuffer<float>&, MidiBuffer&) override {}
+        using AudioProcessor::processBlock;
+    };
+
     struct Config
     {
         Config (std::vector<DynamicChannelMapping> i, std::vector<DynamicChannelMapping> o)
