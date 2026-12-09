@@ -570,6 +570,23 @@ public:
             expect (mapper.getOutputMap()[0].isHostActive());
         }
 
+        beginTest ("ClientBufferMapper::setHostActive leaves buses the host deactivated inactive");
+        {
+            ProcessorWithSidechain processor;
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+
+            mapper.setInputBusHostActive (0, true);
+            mapper.setOutputBusHostActive (0, true);
+            mapper.setInputBusHostActive (1, false);
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (! mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
         beginTest ("HostBufferMapper reorders channels correctly");
         {
             HostBufferMapper mapper;
