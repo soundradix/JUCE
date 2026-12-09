@@ -860,8 +860,8 @@ public:
         sync (outputMap, clientBuses.outputBuses);
     }
 
-    void setInputBusHostActive  (size_t bus, bool state) { setHostActive (inputMap,  bus, state); }
-    void setOutputBusHostActive (size_t bus, bool state) { setHostActive (outputMap, bus, state); }
+    void setInputBusHostActive  (size_t bus, bool state) { setHostActive (inputMap,  inputsSetByHost,  bus, state); }
+    void setOutputBusHostActive (size_t bus, bool state) { setHostActive (outputMap, outputsSetByHost, bus, state); }
 
     auto& getData (detail::Tag<float>)  { return floatData; }
     auto& getData (detail::Tag<double>) { return doubleData; }
@@ -880,10 +880,13 @@ public:
     const std::vector<DynamicChannelMapping>& getOutputMap() const { return outputMap; }
 
 private:
-    static void setHostActive (std::vector<DynamicChannelMapping>& map, size_t bus, bool state)
+    static void setHostActive (std::vector<DynamicChannelMapping>& map, std::set<size_t>& setByHost, size_t bus, bool state)
     {
         if (bus < map.size())
+        {
             map[bus].setHostActive (state);
+            setByHost.insert (bus);
+        }
     }
 
     static AudioChannelSet getRequestedLayoutForBus (const std::vector<DynamicChannelMapping>& map, size_t bus)
@@ -899,6 +902,9 @@ private:
 
     std::vector<DynamicChannelMapping> inputMap;
     std::vector<DynamicChannelMapping> outputMap;
+
+    // The buses whose state the host set through activateBus
+    std::set<size_t> inputsSetByHost, outputsSetByHost;
 };
 
 //==============================================================================
