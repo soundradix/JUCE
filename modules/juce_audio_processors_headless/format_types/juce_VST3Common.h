@@ -808,17 +808,24 @@ public:
         }
     }
 
+    /*  Activates the first numIns input and numOuts output buses, for hosts that pass the layout
+        to setBusArrangements without calling activateBus (Cubase, for ARA plug-ins). A bus whose
+        state the host did set through activateBus keeps it: WaveLab deactivates a sidechain,
+        then names it again in setBusArrangements.
+    */
     void setHostActive (int numIns, int numOuts)
     {
         struct Pair
         {
             int numChannelsToActivate;
             std::vector<DynamicChannelMapping>& map;
+            const std::set<size_t>& setByHost;
         };
 
-        for (auto& pair : { Pair { numIns, inputMap }, Pair { numOuts, outputMap } })
+        for (auto& pair : { Pair { numIns, inputMap, inputsSetByHost }, Pair { numOuts, outputMap, outputsSetByHost } })
             for (auto i = 0, iMax = jmin (pair.numChannelsToActivate, (int) pair.map.size()); i < iMax; ++i)
-                pair.map[(size_t) i].setHostActive (true);
+                if (pair.setByHost.count ((size_t) i) == 0)
+                    pair.map[(size_t) i].setHostActive (true);
     }
 
     void prepare (int blockSize)
@@ -860,8 +867,8 @@ public:
         sync (outputMap, clientBuses.outputBuses);
     }
 
-    void setInputBusHostActive  (size_t bus, bool state) { setHostActive (inputMap,  bus, state); }
-    void setOutputBusHostActive (size_t bus, bool state) { setHostActive (outputMap, bus, state); }
+    void setInputBusHostActive  (size_t bus, bool state) { setHostActive (inputMap,  inputsSetByHost,  bus, state); }
+    void setOutputBusHostActive (size_t bus, bool state) { setHostActive (outputMap, outputsSetByHost, bus, state); }
 
     auto& getData (detail::Tag<float>)  { return floatData; }
     auto& getData (detail::Tag<double>) { return doubleData; }
@@ -880,10 +887,13 @@ public:
     const std::vector<DynamicChannelMapping>& getOutputMap() const { return outputMap; }
 
 private:
-    static void setHostActive (std::vector<DynamicChannelMapping>& map, size_t bus, bool state)
+    static void setHostActive (std::vector<DynamicChannelMapping>& map, std::set<size_t>& setByHost, size_t bus, bool state)
     {
         if (bus < map.size())
+        {
             map[bus].setHostActive (state);
+            setByHost.insert (bus);
+        }
     }
 
     static AudioChannelSet getRequestedLayoutForBus (const std::vector<DynamicChannelMapping>& map, size_t bus)
@@ -899,6 +909,9 @@ private:
 
     std::vector<DynamicChannelMapping> inputMap;
     std::vector<DynamicChannelMapping> outputMap;
+
+    // The buses whose state the host set through activateBus
+    std::set<size_t> inputsSetByHost, outputsSetByHost;
 };
 
 //==============================================================================
