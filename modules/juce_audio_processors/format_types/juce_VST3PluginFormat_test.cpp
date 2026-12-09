@@ -558,6 +558,18 @@ public:
             expect (channelStartsWithValue (data.outputs[2], 3, 7.0f));
         }
 
+        beginTest ("ClientBufferMapper::setHostActive activates buses for hosts that never call activateBus");
+        {
+            ProcessorWithSidechain processor;
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
         beginTest ("ClientBufferMapper::setHostActive leaves buses the host deactivated inactive");
         {
             ProcessorWithSidechain processor;
