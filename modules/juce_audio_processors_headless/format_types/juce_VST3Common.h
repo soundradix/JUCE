@@ -808,17 +808,24 @@ public:
         }
     }
 
+    /*  Activates the first numIns input and numOuts output buses, for hosts that pass the layout
+        to setBusArrangements without calling activateBus (Cubase, for ARA plug-ins). A bus whose
+        state the host did set through activateBus keeps it: WaveLab deactivates a sidechain,
+        then names it again in setBusArrangements.
+    */
     void setHostActive (int numIns, int numOuts)
     {
         struct Pair
         {
             int numChannelsToActivate;
             std::vector<DynamicChannelMapping>& map;
+            const std::set<size_t>& setByHost;
         };
 
-        for (auto& pair : { Pair { numIns, inputMap }, Pair { numOuts, outputMap } })
+        for (auto& pair : { Pair { numIns, inputMap, inputsSetByHost }, Pair { numOuts, outputMap, outputsSetByHost } })
             for (auto i = 0, iMax = jmin (pair.numChannelsToActivate, (int) pair.map.size()); i < iMax; ++i)
-                pair.map[(size_t) i].setHostActive (true);
+                if (pair.setByHost.count ((size_t) i) == 0)
+                    pair.map[(size_t) i].setHostActive (true);
     }
 
     void prepare (int blockSize)
