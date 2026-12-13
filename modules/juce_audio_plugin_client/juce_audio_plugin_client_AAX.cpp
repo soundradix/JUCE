@@ -116,6 +116,10 @@ JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wfour-char-constants")
 
 #undef check
 
+#ifndef JucePlugin_AAXName
+ #define JucePlugin_AAXName JucePlugin_Name
+#endif
+
 #include <juce_audio_plugin_client/AAX/juce_AAX_Modifier_Injector.h>
 
 using namespace juce;
@@ -3068,11 +3072,11 @@ namespace AAXClasses
 
         if (supportsMidiInput (processor))
             check (desc.AddMIDINode (JUCEAlgorithmIDs::midiNodeIn, AAX_eMIDINodeType_LocalInput,
-                                     JucePlugin_Name, 0xffff));
+                                     JucePlugin_AAXName, 0xffff));
 
         if (supportsMidiOutput (processor))
             check (desc.AddMIDINode (JUCEAlgorithmIDs::midiNodeOut, AAX_eMIDINodeType_LocalOutput,
-                                     JucePlugin_Name " Out", 0xffff));
+                                     JucePlugin_AAXName " Out", 0xffff));
 
         check (desc.AddPrivateData (JUCEAlgorithmIDs::pluginInstance, sizeof (PluginInstanceInfo)));
         check (desc.AddPrivateData (JUCEAlgorithmIDs::preparedFlag, sizeof (int32_t)));
@@ -3230,7 +3234,7 @@ namespace AAXClasses
 
         auto pluginNames = plugin->getAlternateDisplayNames();
 
-        pluginNames.insert (0, JucePlugin_Name);
+        pluginNames.insert (0, JucePlugin_AAXName);
 
         pluginNames.removeDuplicates (false);
 
@@ -3420,7 +3424,7 @@ AAX_Result JUCE_CDECL GetEffectDescriptions (AAX_ICollection* collection)
 #endif
         collection->SetManufacturerName (JucePlugin_Manufacturer);
         collection->AddPackageName (JucePlugin_Desc);
-        collection->AddPackageName (JucePlugin_Name);
+        collection->AddPackageName (JucePlugin_AAXName);
         collection->SetPackageVersion (JucePlugin_VersionCode);
 
 #if JucePlugin_AAXDisableCache
