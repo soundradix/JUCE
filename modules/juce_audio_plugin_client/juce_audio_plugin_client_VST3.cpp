@@ -2113,6 +2113,10 @@ private:
 
             createContentWrapperComponentIfNeeded();
 
+            // A host may size the view before attaching it, e.g. Studio Pro restoring the window's last size, which
+            // onSize applies to the editor alone while there's no peer: the view is made at the wrapper's size.
+            component->setBounds (component->getSizeToContainChild());
+
             const auto desktopFlags = detail::PluginUtilities::getDesktopFlags (component->pluginEditor.get());
 
            #if JUCE_WINDOWS || JUCE_LINUX || JUCE_BSD
