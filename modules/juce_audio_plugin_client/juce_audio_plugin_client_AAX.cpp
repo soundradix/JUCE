@@ -577,6 +577,13 @@ namespace AAXClasses
 
                     if (ModifierKeyReceiver* modReceiver = dynamic_cast<ModifierKeyReceiver*> (component->getPeer()))
                         modReceiver->setModifierKeyProvider (this);
+
+                   #if JUCE_WINDOWS && AAX_SDK_CURRENT_REVISION >= 20210000
+                    float hostScale = 1.0f;
+
+                    if (GetViewContainer()->GetScalingFactor (&hostScale) == AAX_SUCCESS)
+                        component->setHostScaleFactor (hostScale);
+                   #endif
                 }
             }
         }
@@ -608,6 +615,17 @@ namespace AAXClasses
 
             return AAX_ERROR_NULL_OBJECT;
         }
+
+       #if JUCE_WINDOWS && AAX_SDK_CURRENT_REVISION >= 20210000
+        AAX_Result UpdateScalingFactor (IACFUnknown*, float newScale) override
+        {
+            if (component == nullptr)
+                return AAX_ERROR_NULL_OBJECT;
+
+            component->setHostScaleFactor (newScale);
+            return component->resizeHostWindow() ? AAX_SUCCESS : AAX_ERROR_NULL_OBJECT;
+        }
+       #endif
 
         AAX_Result ParameterUpdated (AAX_CParamID) override
         {
@@ -804,6 +822,15 @@ namespace AAXClasses
 
                 return { scale * p.vert,
                          scale * p.horz };
+            }
+
+            void setHostScaleFactor (float newScale)
+            {
+                if (auto* peer = getPeer())
+                {
+                    peer->setCustomPlatformScaleFactor (newScale);
+                    peer->updateBounds();
+                }
             }
 
             bool resizeHostWindow()
