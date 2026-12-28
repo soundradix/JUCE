@@ -361,12 +361,26 @@ endfunction()
 
 # This is all info that should be known at configure time (i.e. no generator expressions here!)
 # We use this info to generate plists and entitlements files, also at configure time.
+# Pass AAX as the optional argument to write the AAX bundle's variant, which takes the AAX product
+# name and bundle ID, into JUCE_AAX_INFO_FILE.
 function(_juce_write_configure_time_info target)
-    _juce_append_target_property(file_content EXECUTABLE_NAME                      ${target} JUCE_PRODUCT_NAME)
+    set(product_name_property JUCE_PRODUCT_NAME)
+    set(bundle_id_property JUCE_BUNDLE_ID)
+    set(info_file_name Info.txt)
+    set(info_file_property JUCE_INFO_FILE)
+
+    if("${ARGN}" STREQUAL "AAX")
+        set(product_name_property JUCE_AAX_PRODUCT_NAME)
+        set(bundle_id_property JUCE_AAX_BUNDLE_ID)
+        set(info_file_name Info_AAX.txt)
+        set(info_file_property JUCE_AAX_INFO_FILE)
+    endif()
+
+    _juce_append_target_property(file_content EXECUTABLE_NAME                      ${target} ${product_name_property})
     _juce_append_target_property(file_content VERSION                              ${target} JUCE_VERSION)
     _juce_append_target_property(file_content BUILD_VERSION                        ${target} JUCE_BUILD_VERSION)
     _juce_append_target_property(file_content PLIST_TO_MERGE                       ${target} JUCE_PLIST_TO_MERGE)
-    _juce_append_target_property(file_content BUNDLE_ID                            ${target} JUCE_BUNDLE_ID)
+    _juce_append_target_property(file_content BUNDLE_ID                            ${target} ${bundle_id_property})
     _juce_append_target_property(file_content XCODE_EXTRA_PLIST_ENTRIES            ${target} JUCE_XCODE_EXTRA_PLIST_ENTRIES)
     _juce_append_target_property(file_content MICROPHONE_PERMISSION_ENABLED        ${target} JUCE_MICROPHONE_PERMISSION_ENABLED)
     _juce_append_target_property(file_content MICROPHONE_PERMISSION_TEXT           ${target} JUCE_MICROPHONE_PERMISSION_TEXT)
@@ -382,7 +396,7 @@ function(_juce_write_configure_time_info target)
     _juce_append_target_property(file_content LAUNCH_STORYBOARD_FILE               ${target} JUCE_LAUNCH_STORYBOARD_FILE)
     _juce_append_target_property(file_content ICON_FILE                            ${target} JUCE_ICON_FILE)
     _juce_append_target_property(file_content ICON_COMPOSER_BUNDLE                 ${target} JUCE_ICON_COMPOSER_BUNDLE)
-    _juce_append_target_property(file_content PROJECT_NAME                         ${target} JUCE_PRODUCT_NAME)
+    _juce_append_target_property(file_content PROJECT_NAME                         ${target} ${product_name_property})
     _juce_append_target_property(file_content COMPANY_COPYRIGHT                    ${target} JUCE_COMPANY_COPYRIGHT)
     _juce_append_target_property(file_content COMPANY_NAME                         ${target} JUCE_COMPANY_NAME)
     _juce_append_target_property(file_content DOCUMENT_EXTENSIONS                  ${target} JUCE_DOCUMENT_EXTENSIONS)
@@ -431,9 +445,9 @@ function(_juce_write_configure_time_info target)
 
     get_target_property(juce_library_code ${target} JUCE_GENERATED_SOURCES_DIRECTORY)
 
-    set(info_file "${juce_library_code}/Info.txt")
+    set(info_file "${juce_library_code}/${info_file_name}")
     file(WRITE "${info_file}" "${file_content}")
-    set_target_properties(${target} PROPERTIES JUCE_INFO_FILE "${info_file}")
+    set_target_properties(${target} PROPERTIES ${info_file_property} "${info_file}")
 endfunction()
 
 # In this file, we put things that CMake is only able to divine at generate time, like preprocessor definitions.
@@ -777,13 +791,18 @@ function(_juce_configure_bundle source_target dest_target)
     endif()
 
     get_target_property(juce_library_code ${source_target} JUCE_GENERATED_SOURCES_DIRECTORY)
-    get_target_property(input_info_file ${source_target} JUCE_INFO_FILE)
+    get_target_property(juce_kind_string ${dest_target} JUCE_TARGET_KIND_STRING)
+
+    if(juce_kind_string STREQUAL "AAX")
+        _juce_write_configure_time_info(${source_target} AAX)
+        get_target_property(input_info_file ${source_target} JUCE_AAX_INFO_FILE)
+    else()
+        get_target_property(input_info_file ${source_target} JUCE_INFO_FILE)
+    endif()
 
     set(this_output_info_dir "${juce_library_code}/${dest_target}")
     set(this_output_pkginfo "${this_output_info_dir}/PkgInfo")
     set(this_output_plist "${this_output_info_dir}/Info.plist")
-
-    get_target_property(juce_kind_string ${dest_target} JUCE_TARGET_KIND_STRING)
 
     _juce_execute_juceaide(plist "${juce_kind_string}" "${input_info_file}" "${this_output_plist}")
     set_target_properties(${dest_target} PROPERTIES
@@ -840,6 +859,10 @@ function(_juce_configure_bundle source_target dest_target)
         else()
             message(FATAL_ERROR "Bundle ID should contain at least one `.`!")
         endif()
+    elseif(juce_kind_string STREQUAL "AAX")
+        set_target_properties(${dest_target} PROPERTIES
+            XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER
+                $<TARGET_PROPERTY:${source_target},JUCE_AAX_BUNDLE_ID>)
     else()
         set_target_properties(${dest_target} PROPERTIES
             XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER
@@ -916,10 +939,9 @@ endfunction()
 
 # ==================================================================================================
 
-function(_juce_create_windows_package source_target dest_target extension default_icon arch_string)
+function(_juce_create_windows_package source_target dest_target product_name extension default_icon arch_string)
     get_target_property(products_folder ${dest_target} LIBRARY_OUTPUT_DIRECTORY)
 
-    set(product_name $<TARGET_PROPERTY:${source_target},JUCE_PRODUCT_NAME>)
     set(output_folder "${products_folder}/${product_name}.${extension}")
 
     set_target_properties(${dest_target}
@@ -1261,7 +1283,7 @@ function(_juce_set_plugin_target_properties shared_code_target kind)
                 message(FATAL_ERROR "Unsupported target architecture for VST3: ${JUCE_TARGET_ARCHITECTURE}")
             endif()
 
-            _juce_create_windows_package(${shared_code_target} ${target_name} vst3 "" "${windows_arch}-win")
+            _juce_create_windows_package(${shared_code_target} ${target_name} "${product_name}" vst3 "" "${windows_arch}-win")
         endif()
 
         set(output_path "${products_folder}/${product_name}.vst3")
@@ -1331,6 +1353,8 @@ function(_juce_set_plugin_target_properties shared_code_target kind)
         _juce_init_bundled_aax_sdk()
         get_target_property(default_icon juce_aax_sdk INTERFACE_JUCE_AAX_DEFAULT_ICON)
 
+        set(product_name $<TARGET_PROPERTY:${shared_code_target},JUCE_AAX_PRODUCT_NAME>)
+
         if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
             if(JUCE_TARGET_ARCHITECTURE STREQUAL "x86_64")
                 set(windows_arch "x64")
@@ -1340,7 +1364,7 @@ function(_juce_set_plugin_target_properties shared_code_target kind)
                 message(FATAL_ERROR "Unsupported target architecture for AAX: ${JUCE_TARGET_ARCHITECTURE}")
             endif()
 
-            _juce_create_windows_package(${shared_code_target} ${target_name} aaxplugin "${default_icon}" "${windows_arch}")
+            _juce_create_windows_package(${shared_code_target} ${target_name} "${product_name}" aaxplugin "${default_icon}" "${windows_arch}")
         endif()
 
         set(output_path "${products_folder}/${product_name}.aaxplugin")
@@ -1473,7 +1497,11 @@ function(_juce_link_plugin_wrapper shared_code_target kind)
         ${shared_code_target}
         juce::juce_audio_plugin_client_${kind})
 
-    _juce_set_output_name(${target_name} $<TARGET_PROPERTY:${shared_code_target},JUCE_PRODUCT_NAME>)
+    if(kind STREQUAL "AAX")
+        _juce_set_output_name(${target_name} $<TARGET_PROPERTY:${shared_code_target},JUCE_AAX_PRODUCT_NAME>)
+    else()
+        _juce_set_output_name(${target_name} $<TARGET_PROPERTY:${shared_code_target},JUCE_PRODUCT_NAME>)
+    endif()
 
     _juce_set_plugin_folder_property("${shared_code_target}" "${target_name}")
 
@@ -1585,6 +1613,9 @@ function(_juce_configure_plugin_targets target)
     _juce_to_char_literal(${project_manufacturer_code} project_manufacturer_code "plugin manufacturer")
     _juce_to_char_literal(${project_plugin_code} project_plugin_code "plugin")
 
+    get_target_property(aax_product_id ${target} JUCE_AAX_PRODUCT_ID)
+    _juce_to_char_literal(${aax_product_id} aax_product_id "AAX product ID")
+
     _juce_get_vst3_category_string(${target} vst3_category_string)
 
     target_compile_definitions(${target} PUBLIC
@@ -1616,7 +1647,8 @@ function(_juce_configure_plugin_targets target)
         JucePlugin_CFBundleIdentifier=$<TARGET_PROPERTY:${target},JUCE_BUNDLE_ID>
         JucePlugin_AAXIdentifier=$<TARGET_PROPERTY:${target},JUCE_AAX_IDENTIFIER>
         JucePlugin_AAXManufacturerCode=JucePlugin_ManufacturerCode
-        JucePlugin_AAXProductId=JucePlugin_PluginCode
+        JucePlugin_AAXProductId=0x${aax_product_id}
+        JucePlugin_AAXName="$<TARGET_PROPERTY:${target},JUCE_AAX_PLUGIN_NAME>"
         JucePlugin_AAXCategory=$<TARGET_PROPERTY:${target},JUCE_AAX_CATEGORY>
         JucePlugin_AAXDisableBypass=$<BOOL:$<TARGET_PROPERTY:${target},JUCE_DISABLE_AAX_BYPASS>>
         JucePlugin_AAXDisableMultiMono=$<BOOL:$<TARGET_PROPERTY:${target},JUCE_DISABLE_AAX_MULTI_MONO>>
@@ -1819,6 +1851,15 @@ function(_juce_set_fallback_properties target)
 
     get_target_property(bundle_id ${target} JUCE_BUNDLE_ID)
     _juce_set_property_if_not_set(${target} AAX_IDENTIFIER ${bundle_id})
+
+    get_target_property(plugin_name ${target} JUCE_PLUGIN_NAME)
+    _juce_set_property_if_not_set(${target} AAX_PLUGIN_NAME "${plugin_name}")
+
+    get_target_property(plugin_code ${target} JUCE_PLUGIN_CODE)
+    _juce_set_property_if_not_set(${target} AAX_PRODUCT_ID ${plugin_code})
+
+    _juce_set_property_if_not_set(${target} AAX_PRODUCT_NAME "${output_name}")
+    _juce_set_property_if_not_set(${target} AAX_BUNDLE_ID ${bundle_id})
 
     _juce_set_property_if_not_set(${target} VST_NUM_MIDI_INS 16)
     _juce_set_property_if_not_set(${target} VST_NUM_MIDI_OUTS 16)
@@ -2075,6 +2116,10 @@ function(_juce_initialise_target target)
         DISABLE_AAX_BYPASS
         DISABLE_AAX_MULTI_MONO
         AAX_IDENTIFIER
+        AAX_PLUGIN_NAME
+        AAX_PRODUCT_ID
+        AAX_PRODUCT_NAME
+        AAX_BUNDLE_ID
         VST_NUM_MIDI_INS
         VST_NUM_MIDI_OUTS
         VST2_CATEGORY
