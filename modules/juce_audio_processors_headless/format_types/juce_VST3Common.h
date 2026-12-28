@@ -523,7 +523,10 @@ public:
         : DynamicChannelMapping (channelSet, true) {}
 
     explicit DynamicChannelMapping (const AudioProcessor::Bus& bus)
-        : DynamicChannelMapping (bus.getLastEnabledLayout(), bus.isEnabled()) {}
+        : DynamicChannelMapping (bus.getLastEnabledLayout(), bus.isEnabled())
+    {
+        enabledByDefault = bus.isEnabledByDefault();
+    }
 
     AudioChannelSet getAudioChannelSet() const { return set; }
     int getJuceChannelForVst3Channel (int vst3Channel) const { return map.getJuceChannelForVst3Channel (vst3Channel); }
@@ -533,6 +536,7 @@ public:
     bool isHostActive()   const { return hostActive; }
     /*  Returns true if the AudioProcessor expects this bus to be active. */
     bool isClientActive() const { return map.isActive(); }
+    bool isEnabledByDefault() const { return enabledByDefault; }
 
     void setHostActive   (bool active)   { hostActive   = active; }
     void setClientActive (bool active)   { map.setActive (active); }
@@ -541,6 +545,7 @@ private:
     AudioChannelSet set;
     ChannelMapping map;
     bool hostActive = false;
+    bool enabledByDefault = true;
 };
 
 //==============================================================================
@@ -811,7 +816,9 @@ public:
     /*  Activates the first numIns input and numOuts output buses, for hosts that pass the layout
         to setBusArrangements without calling activateBus (Cubase, for ARA plug-ins). A bus whose
         state the host did set through activateBus keeps it: WaveLab deactivates a sidechain,
-        then names it again in setBusArrangements.
+        then names it again in setBusArrangements. A bus disabled by default stays inactive until
+        activateBus activates it: a host may name an unrouted sidechain here and never mention it
+        to activateBus.
     */
     void setHostActive (int numIns, int numOuts)
     {
@@ -824,7 +831,7 @@ public:
 
         for (auto& pair : { Pair { numIns, inputMap, inputsSetByHost }, Pair { numOuts, outputMap, outputsSetByHost } })
             for (auto i = 0, iMax = jmin (pair.numChannelsToActivate, (int) pair.map.size()); i < iMax; ++i)
-                if (pair.setByHost.count ((size_t) i) == 0)
+                if (pair.setByHost.count ((size_t) i) == 0 && pair.map[(size_t) i].isEnabledByDefault())
                     pair.map[(size_t) i].setHostActive (true);
     }
 
