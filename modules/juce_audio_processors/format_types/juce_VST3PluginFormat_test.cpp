@@ -558,6 +558,35 @@ public:
             expect (channelStartsWithValue (data.outputs[2], 3, 7.0f));
         }
 
+        beginTest ("ClientBufferMapper::setHostActive activates buses for hosts that never call activateBus");
+        {
+            ProcessorWithSidechain processor;
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
+        beginTest ("ClientBufferMapper::setHostActive leaves buses the host deactivated inactive");
+        {
+            ProcessorWithSidechain processor;
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+
+            mapper.setInputBusHostActive (0, true);
+            mapper.setOutputBusHostActive (0, true);
+            mapper.setInputBusHostActive (1, false);
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (! mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
         beginTest ("HostBufferMapper reorders channels correctly");
         {
             HostBufferMapper mapper;
@@ -668,10 +697,75 @@ public:
             expect (queue.getPointCount() == 0);
             expect (storage.size() == 1);
         }
+
+        beginTest ("TrackPropertiesAttributeList::getString truncates the track name to fit the client's buffer");
+        {
+            using TChar = Steinberg::Vst::TChar;
+
+            constexpr size_t capacity = 8;
+            constexpr TChar guard = 0xffff;
+
+            const std::optional<String> trackNames[] { std::nullopt, "", "short", "exactly", "much longer than the buffer" };
+
+            for (const auto& trackName : trackNames)
+            {
+                AudioProcessor::TrackProperties properties;
+                properties.name = trackName;
+
+                const VSTComSmartPtr list { new VST3PluginInstanceHeadless::TrackPropertiesAttributeList (properties),
+                                            IncrementRef::yes };
+
+                std::array<TChar, 64> buffer;
+                buffer.fill (guard);
+
+                expect (list->getString (Steinberg::Vst::ChannelContext::kChannelNameKey,
+                                         buffer.data(),
+                                         (Steinberg::uint32) (capacity * sizeof (TChar))) == Steinberg::kResultTrue);
+
+                expect (std::all_of (buffer.begin() + capacity, buffer.end(), [&] (auto c) { return c == guard; }));
+                expectEquals (toString (buffer.data()), trackName.value_or (String{}).substring (0, (int) capacity - 1));
+
+                buffer.fill (guard);
+                const auto* key = Steinberg::Vst::ChannelContext::kChannelNameKey;
+
+                expect (list->getString (key, buffer.data(), (Steinberg::uint32) sizeof (TChar) - 1) == Steinberg::kResultFalse);
+                expect (list->getString (key, nullptr, (Steinberg::uint32) (capacity * sizeof (TChar))) == Steinberg::kResultFalse);
+                expect (std::all_of (buffer.begin(), buffer.end(), [&] (auto c) { return c == guard; }));
+            }
+        }
     }
 
 private:
     //==============================================================================
+    // Repeats the stub overrides of MockAudioProcessor in juce_AudioUnitPluginFormat_test.cpp.
+    // The two could share a stub that inherits AudioProcessor's constructor, taking the
+    // BusesProperties from each test.
+    struct ProcessorWithSidechain final : public AudioProcessor
+    {
+        ProcessorWithSidechain()
+            : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo())
+                                               .withInput ("Sidechain", AudioChannelSet::stereo())
+                                               .withOutput ("Output", AudioChannelSet::stereo())) {}
+
+        const String getName() const override                         { return "Processor With Sidechain"; }
+        double getTailLengthSeconds() const override                  { return {}; }
+        bool acceptsMidi() const override                             { return {}; }
+        bool producesMidi() const override                            { return {}; }
+        AudioProcessorEditor* createEditor() override                 { return {}; }
+        bool hasEditor() const override                               { return {}; }
+        int getNumPrograms() override                                 { return 1; }
+        int getCurrentProgram() override                              { return {}; }
+        void setCurrentProgram (int) override                         {}
+        const String getProgramName (int) override                    { return {}; }
+        void changeProgramName (int, const String&) override          {}
+        void getStateInformation (MemoryBlock&) override              {}
+        void setStateInformation (const void*, int) override          {}
+        void prepareToPlay (double, int) override                     {}
+        void releaseResources() override                              {}
+        void processBlock (AudioBuffer<float>&, MidiBuffer&) override {}
+        using AudioProcessor::processBlock;
+    };
+
     struct Config
     {
         Config (std::vector<DynamicChannelMapping> i, std::vector<DynamicChannelMapping> o)
