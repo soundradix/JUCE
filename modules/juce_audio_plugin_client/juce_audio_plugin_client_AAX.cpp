@@ -906,6 +906,25 @@ namespace AAXClasses
         {
         public:
             JUCE_EnhancedAudioSuite() : juce::AudioFormatReader (nullptr, "AudioSuiteReader") {}
+            ~JUCE_EnhancedAudioSuite() override { disconnectInterface(); }
+
+            // Connect here, not in the first analysis or render, so that a plug-in can call
+            // requestAnalysis() or requestRender() as soon as its window is open.
+            AAX_Result Initialize (IACFUnknown* controller) override
+            {
+                const auto result = AAX_CHostProcessor::Initialize (controller);
+
+                if (result == AAX_SUCCESS && GetEffectParameters() != nullptr)
+                    getAAXProcessor().getPluginInstance().enhancedAudioSuiteInterface = this;
+
+                return result;
+            }
+
+            AAX_Result Uninitialize() override
+            {
+                disconnectInterface();
+                return AAX_CHostProcessor::Uninitialize();
+            }
 
             void requestAnalysis() override
             {
@@ -1105,6 +1124,17 @@ namespace AAXClasses
             }
 
         private:
+            void disconnectInterface()
+            {
+                if (GetEffectParameters() == nullptr)
+                    return;
+
+                auto& plugin = getAAXProcessor().getPluginInstance();
+
+                if (plugin.enhancedAudioSuiteInterface == this)
+                    plugin.enhancedAudioSuiteInterface = nullptr;
+            }
+
             void initRandomAccessReader(const float * const inAudioIns[], int numOfActualInputs, int numOfInputsInBuffer)
             {
                 sampleRate = getAAXProcessor().sampleRate;
