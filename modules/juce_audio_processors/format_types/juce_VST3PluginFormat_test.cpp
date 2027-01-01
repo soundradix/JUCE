@@ -587,6 +587,18 @@ public:
             expect (mapper.getOutputMap()[0].isHostActive());
         }
 
+        beginTest ("ClientBufferMapper::setHostActive leaves buses disabled by default inactive");
+        {
+            ProcessorWithSidechain processor { false };
+            ClientBufferMapper mapper;
+            mapper.updateFromProcessor (processor);
+            mapper.setHostActive (2, 1);
+
+            expect (mapper.getInputMap()[0].isHostActive());
+            expect (! mapper.getInputMap()[1].isHostActive());
+            expect (mapper.getOutputMap()[0].isHostActive());
+        }
+
         beginTest ("HostBufferMapper reorders channels correctly");
         {
             HostBufferMapper mapper;
@@ -742,9 +754,9 @@ private:
     // BusesProperties from each test.
     struct ProcessorWithSidechain final : public AudioProcessor
     {
-        ProcessorWithSidechain()
+        explicit ProcessorWithSidechain (const bool isSidechainEnabledByDefault = true)
             : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo())
-                                               .withInput ("Sidechain", AudioChannelSet::stereo())
+                                               .withInput ("Sidechain", AudioChannelSet::stereo(), isSidechainEnabledByDefault)
                                                .withOutput ("Output", AudioChannelSet::stereo())) {}
 
         const String getName() const override                         { return "Processor With Sidechain"; }
