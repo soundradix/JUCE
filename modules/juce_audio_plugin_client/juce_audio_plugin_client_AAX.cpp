@@ -3440,7 +3440,11 @@ AAX_Result JUCE_CDECL GetEffectDescriptions (AAX_ICollection* collection)
         if (AAX_IEffectDescriptor* const asDescriptor = collection->NewDescriptor())
         {
             AAXClasses::getPlugInDescription (*asDescriptor, nullptr, hasARASupport, true);
+#if JUCE_FORCE_USE_LEGACY_AUDIOSUITE_EFFECT_ID
+            result = collection->AddEffect (JUCE_STRINGIFY (JucePlugin_AAXIdentifier ".hostprocessor"), asDescriptor);
+#else
             result = collection->AddEffect (JUCE_STRINGIFY (JucePlugin_AAXIdentifier) ".hostprocessor", asDescriptor);
+#endif
         }
         else
             return AAX_ERROR_NULL_OBJECT;

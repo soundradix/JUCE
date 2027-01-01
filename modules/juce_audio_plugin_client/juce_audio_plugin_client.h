@@ -102,6 +102,18 @@
  #define JUCE_FORCE_LEGACY_PARAMETER_AUTOMATION_TYPE 0
 #endif
 
+/** Config: JUCE_FORCE_USE_LEGACY_AUDIOSUITE_EFFECT_ID
+
+    Enable this if you want an AAX plug-in built with
+    JucePlugin_EnhancedAudioSuite to keep registering its AudioSuite effect
+    under the ID that older versions of the wrapper used, which has a space
+    and quotes in it: `com.company.plugin ".hostprocessor"` rather than
+    `com.company.plugin.hostprocessor`.
+*/
+#ifndef JUCE_FORCE_USE_LEGACY_AUDIOSUITE_EFFECT_ID
+ #define JUCE_FORCE_USE_LEGACY_AUDIOSUITE_EFFECT_ID 0
+#endif
+
 /** Config: JUCE_USE_STUDIO_ONE_COMPATIBLE_PARAMETERS
 
     Enable this if you want JUCE to use parameter ids which are compatible
