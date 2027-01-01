@@ -4,6 +4,29 @@
 
 ## Change
 
+The AAX wrapper now registers the AudioSuite effect of a plug-in built with
+JucePlugin_EnhancedAudioSuite under the ID `com.company.plugin.hostprocessor`.
+Previously the ID was `com.company.plugin ".hostprocessor"`, with a space and
+quotes in it.
+
+**Possible Issues**
+
+Pro Tools may treat the AudioSuite effect of a plug-in that was released with
+the previous ID as a different effect once the plug-in is rebuilt, for example
+when looking up saved AudioSuite settings. This has not been tested.
+
+**Workaround**
+
+Define JUCE_FORCE_USE_LEGACY_AUDIOSUITE_EFFECT_ID=1 to keep the previous ID.
+
+**Rationale**
+
+The previous ID was the result of passing the quoted suffix to JUCE_STRINGIFY
+together with the identifier, which stringified the suffix's quotes too.
+
+
+## Change
+
 ValueTree::readFromStream() and the related readFromData() and
 readFromGZIPData() functions now return an invalid ValueTree for data in
 which trees are nested more than 256 levels deep. var::readFromStream() now
